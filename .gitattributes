@@ -1,0 +1,4 @@
+# Linux server files must keep LF line endings (CRLF breaks bash scripts).
+*.sh text eol=lf
+deploy/* text eol=lf
+docker-compose.yml text eol=lf

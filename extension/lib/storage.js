@@ -19,6 +19,7 @@ export const DEFAULT_MONITOR = {
   lastNotificationsCheck: null, // ms
   notificationsInfo: null, // { at, found, queued, status } for the popup
   alert: null, // { kind, message, at } — shown in the popup until the next start
+  stoppedByUser: false, // "Stop" pressed: the server autostart must not start it again
 };
 
 export async function loadSettings() {

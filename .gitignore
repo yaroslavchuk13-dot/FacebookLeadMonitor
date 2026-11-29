@@ -15,3 +15,5 @@ logs/
 
 # Visual Studio service files
 .vs/
+# Extension settings written by the server container
+extension/server_config.json

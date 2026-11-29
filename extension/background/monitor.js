@@ -75,7 +75,7 @@ export async function startMonitor() {
   if (!settings.token) return { ok: false, error: "Спершу вкажіть і збережіть токен." };
   if (!settings.groupIds.length) return { ok: false, error: "Спершу додайте і збережіть групи." };
 
-  await updateMonitor({ running: true, alert: null, groupFailures: {}, currentVisit: null });
+  await updateMonitor({ running: true, alert: null, stoppedByUser: false, groupFailures: {}, currentVisit: null });
   await setBadge("ON", "#1a7f37");
   await chrome.alarms.create(WATCHDOG_ALARM, { periodInMinutes: WATCHDOG_PERIOD_MIN });
   await sendAlert(settings, {
@@ -89,6 +89,7 @@ export async function startMonitor() {
 /** "Stop" button: stop and tell the server (so it does not report the silence as a problem). */
 export async function stopByUser() {
   await stopMonitor();
+  await updateMonitor({ stoppedByUser: true });
   await sendAlert(await loadSettings(), {
     kind: "stopped",
     message: "Моніторинг зупинено вручну (кнопка «Стоп» у розширенні).",

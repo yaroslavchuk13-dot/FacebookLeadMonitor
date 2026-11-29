@@ -43,9 +43,13 @@ FacebookLeadMonitor/
 │   ├── setup.ps1              встановлення на новому ПК
 │   ├── start_server.ps1       запуск програми (сервер + Telegram-бот)
 │   └── show_leads.ps1         статистика й останні ліди
+├── deploy/                    запуск на сервері 24/7 (Docker): docs/SERVER.md
+├── docs/
+│   └── SERVER.md              інструкція: сервер Hetzner, крок за кроком
 ├── tests/
 │   ├── python/                тести pytest
 │   └── js/                    тести node --test
+├── docker-compose.yml         контейнер для сервера
 ├── .env.example               шаблон налаштувань (копіюється в .env)
 ├── pyproject.toml             налаштування pytest
 └── requirements.txt           залежності Python
@@ -55,6 +59,10 @@ FacebookLeadMonitor/
 (`ai/`, `dashboard/`) і створюється лише тоді, коли до нього доходимо.
 
 Не потрапляють у Git: `.env` (секрети), `data/` (база), `logs/` (логи), `.venv/`.
+
+## Сервер 24/7
+
+Щоб програма працювала з вимкненим комп'ютером — [docs/SERVER.md](docs/SERVER.md).
 
 ## Встановлення (на новому ПК)
 

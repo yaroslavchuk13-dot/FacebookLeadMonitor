@@ -1,0 +1,31 @@
+# Server run: docker compose up -d --build   (guide: docs/SERVER.md)
+services:
+  monitor:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    container_name: lead-monitor
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TZ: ${TZ:-Europe/London}
+    # Chromium needs more shared memory than docker gives by default.
+    shm_size: "1gb"
+    # The remote screen is reachable only from the server itself -> open it through an SSH tunnel.
+    ports:
+      - "127.0.0.1:6080:6080"
+    volumes:
+      - data:/app/data
+      - logs:/app/logs
+      - profile:/home/app/profile
+      - ./config:/app/config:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  data:
+  logs:
+  profile:
