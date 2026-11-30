@@ -44,9 +44,11 @@ globalThis.chrome = {
       const tab = fake.tabs.get(id);
       tab.url = url;
       fake.navigations.push(url);
-      setTimeout(() => {
-        for (const listener of fake.updatedListeners) listener(id, { status: "complete" }, tab);
-      }, 0);
+      if (fake.sendsComplete) {
+        setTimeout(() => {
+          for (const listener of fake.updatedListeners) listener(id, { status: "complete" }, tab);
+        }, 0);
+      }
       return tab;
     },
     onUpdated: {
@@ -57,8 +59,10 @@ globalThis.chrome = {
   scripting: {
     executeScript: async ({ func, args }) => {
       if (!func) return [];
+      if (func.name === "pageReady") return [{ result: fake.pageReady }]; // "is the page usable?" probe
       fake.scriptArgs.push(args ?? []);
-      return [{ result: structuredClone(fake.pageResult) }];
+      const page = typeof fake.pageResult === "function" ? fake.pageResult() : fake.pageResult;
+      return [{ result: structuredClone(page) }];
     },
   },
   action: {
@@ -136,7 +140,10 @@ beforeEach(() => {
     paused: false,
     profileCheck: null,
     scriptArgs: [],
+    sendsComplete: true,
+    pageReady: true,
   });
+  Object.assign(timing, { pageLoadTimeoutMs: 45000, readyPollMs: 1000 });
 });
 
 // --- tests -----------------------------------------------------------------------------
@@ -188,6 +195,44 @@ test("a closed monitor tab is reopened", async () => {
   await runTick();
   assert.equal(fake.tabs.size, 1);
   assert.equal(monitor().lastRun.status, "ok");
+});
+
+test("a heavy page that never reports 'complete' is read once its feed is there", async () => {
+  fake.sendsComplete = false; // videos / big images keep loading
+  Object.assign(timing, { readyPollMs: 5, pageLoadTimeoutMs: 5000 });
+  fake.pageResult = okPage(post(1));
+  const started = Date.now();
+  await runTick();
+  assert.ok(Date.now() - started < 1000, "does not wait for the timeout");
+  assert.equal(monitor().lastRun.status, "ok");
+  assert.equal(postRequests()[0].body.posts.length, 1);
+});
+
+test("a page that never becomes usable fails at the timeout", async () => {
+  fake.sendsComplete = false;
+  fake.pageReady = false;
+  Object.assign(timing, { readyPollMs: 5, pageLoadTimeoutMs: 30 });
+  await runTick();
+  assert.equal(monitor().lastRun.status, "error");
+  assert.match(monitor().lastRun.error, /не завантажилась/);
+  assert.equal(monitor().running, true);
+});
+
+test("an empty read (tab reloaded mid-parse) is retried instead of crashing", async () => {
+  const pages = [null, okPage(post(1))];
+  fake.pageResult = () => pages.shift() ?? okPage(post(1));
+  await runTick();
+  assert.equal(monitor().lastRun.status, "ok");
+  assert.equal(postRequests()[0].body.posts.length, 1);
+});
+
+test("two empty reads in a row give a clear error, the loop goes on", async () => {
+  fake.pageResult = null;
+  await runTick();
+  assert.equal(monitor().lastRun.status, "error");
+  assert.match(monitor().lastRun.error, /не вдалося прочитати/);
+  assert.doesNotMatch(monitor().lastRun.error, /Cannot read properties/);
+  assert.equal(monitor().running, true);
 });
 
 test("posts wait in the outbox while the server is down", async () => {

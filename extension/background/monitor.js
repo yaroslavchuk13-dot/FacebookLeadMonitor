@@ -34,9 +34,12 @@ const CONTENT_SCRIPTS = ["content/post_links.js", "content/page_state.js", "cont
 const PROFILE_SCRIPTS = ["content/page_state.js", "content/profile_parser.js"];
 const NOTIFICATIONS_SCRIPTS = ["content/page_state.js", "content/notifications_parser.js"];
 const NOTIFICATIONS_URL = "https://www.facebook.com/notifications";
+// A group page is usable once its feed (or a first post) is on the page.
+const FEED_READY_SELECTOR = '[role="feed"], [role="article"]';
 // Waits inside one visit (tests set them to 0).
 export const timing = {
   pageLoadTimeoutMs: 45000,
+  readyPollMs: 1000, // how often to check whether the page is already usable
   renderWaitMinMs: 1000, // let Facebook render the feed after "load"
   renderWaitMaxMs: 2000,
   emptyFeedRetryMs: 3000,
@@ -404,10 +407,16 @@ async function visitGroup(groupId, tabId, scrollSteps = NORMAL_SCROLL_STEPS, tim
   let tab;
   try {
     tab = await ensureTab(tabId);
-    await navigateAndWait(tab.id, groupFeedUrl(groupId));
+    await navigateAndWait(tab.id, groupFeedUrl(groupId), FEED_READY_SELECTOR);
     await sleep(randomBetween(timing.renderWaitMinMs, timing.renderWaitMaxMs));
 
     let result = await parseTab(tab.id, scrollSteps, timeBudgetMs, knownUrls);
+    if (!result) {
+      // the page reloaded or crashed while being read: one more try
+      await sleep(timing.emptyFeedRetryMs);
+      result = await parseTab(tab.id, NORMAL_SCROLL_STEPS, null, knownUrls);
+      if (!result) throw new Error("сторінку не вдалося прочитати (вкладка перезавантажилась)");
+    }
     if (result.status === "ok" && result.posts.length === 0) {
       await sleep(timing.emptyFeedRetryMs); // feed may still be loading
       result = await parseTab(tab.id, NORMAL_SCROLL_STEPS, null, knownUrls);
@@ -476,28 +485,73 @@ async function ensureTab(tabId) {
   return chrome.tabs.create({ url: "about:blank", active: false, pinned: true });
 }
 
-function navigateAndWait(tabId, url) {
+/**
+ * Opens url and resolves as soon as the page is usable — it does not wait for the full load:
+ * heavy pages (videos, big images) may never report "complete" in time.
+ * Ready = Chrome says "complete", or the new page's DOM is parsed and readySelector is on it
+ * (or it is a login/checkpoint page). At the timeout a parsed new page is still accepted.
+ */
+function navigateAndWait(tabId, url, readySelector = null) {
+  const since = Date.now();
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
+    let finished = false;
+    const finish = (err) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      clearInterval(poll);
       chrome.tabs.onUpdated.removeListener(listener);
-      reject(new Error(`сторінка не завантажилась за ${timing.pageLoadTimeoutMs / 1000} с`));
+      if (err) reject(err);
+      else resolve();
+    };
+
+    const timer = setTimeout(async () => {
+      const parsed = await isPageReady(tabId, since, null);
+      finish(parsed ? null : new Error(`сторінка не завантажилась за ${timing.pageLoadTimeoutMs / 1000} с`));
     }, timing.pageLoadTimeoutMs);
+
+    // Without a selector (notifications, profiles) wait for "complete" as before.
+    const poll = readySelector
+      ? setInterval(async () => {
+          if (await isPageReady(tabId, since, readySelector)) finish();
+        }, timing.readyPollMs)
+      : null;
 
     function listener(updatedId, changeInfo, tab) {
       if (updatedId !== tabId || changeInfo.status !== "complete") return;
       if (!tab.url || tab.url === "about:blank") return;
-      clearTimeout(timer);
-      chrome.tabs.onUpdated.removeListener(listener);
-      resolve();
+      finish();
     }
 
     chrome.tabs.onUpdated.addListener(listener); // before navigating, to not miss "complete"
-    chrome.tabs.update(tabId, { url }).catch((err) => {
-      clearTimeout(timer);
-      chrome.tabs.onUpdated.removeListener(listener);
-      reject(err);
-    });
+    chrome.tabs.update(tabId, { url }).catch((err) => finish(err));
   });
+}
+
+/** True when the tab already shows the new page (opened after `since`) and it is usable. */
+async function isPageReady(tabId, since, readySelector) {
+  try {
+    const [{ result }] = await chrome.scripting.executeScript({
+      target: { tabId },
+      args: [since, readySelector],
+      func: pageReady,
+    });
+    return result === true;
+  } catch {
+    return false; // the page is still switching — not ready yet
+  }
+}
+
+/** Runs inside the page. Named: tests recognise this probe by its name. */
+function pageReady(since, selector) {
+  if (performance.timeOrigin < since) return false; // still the previous page
+  if (document.readyState === "loading") return false;
+  if (!selector) return true;
+  return Boolean(
+    document.querySelector(selector) ||
+      document.querySelector('input[type="password"], input[name="pass"]') ||
+      location.pathname.includes("checkpoint"),
+  );
 }
 
 async function parseTab(tabId, scrollSteps, timeBudgetMs = null, knownUrls = []) {
