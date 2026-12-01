@@ -104,6 +104,28 @@ def test_content_hash_ignores_case_and_spacing() -> None:
     assert content_hash(make_post(text="a")) != content_hash(make_post(text="b"))
 
 
+def test_content_hash_survives_lost_line_breaks() -> None:
+    # Facebook sometimes glues blocks: "required\nMust" arrives as "requiredMust".
+    assert content_hash(make_post(text="Fixer required\nMust have")) == content_hash(
+        make_post(text="Fixer requiredMust have")
+    )
+
+
+def test_copy_that_was_never_sent_does_not_block_a_repost(db: Database) -> None:
+    from lead_monitor.filters.keywords import KeywordMatch
+
+    not_sent = KeywordMatch(is_lead=False)  # e.g. too old to notify, or cut by "See more"
+    db.add_post(make_post(post_url="https://www.facebook.com/groups/g/posts/1/"), not_sent)
+    repost = db.add_post(make_post(post_url="https://www.facebook.com/groups/g/posts/2/"), LEAD)
+    assert repost is not None and repost.is_duplicate and repost.is_lead
+
+
+def test_text_already_sent_recently_is_not_a_lead_again(db: Database) -> None:
+    db.add_post(make_post(post_url="https://www.facebook.com/groups/g/posts/1/"), LEAD)
+    again = db.add_post(make_post(post_url="https://www.facebook.com/groups/g/posts/2/"), LEAD)
+    assert again is not None and again.is_duplicate and not again.is_lead
+
+
 # --- Telegram delivery columns (migration 2) ---------------------------------------------
 
 

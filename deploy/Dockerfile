@@ -36,7 +36,7 @@ RUN mkdir -p data logs /home/app/profile \
 
 USER app
 EXPOSE 6080
-HEALTHCHECK --interval=1m --timeout=10s --start-period=2m --retries=3 \
+HEALTHCHECK --interval=1m --timeout=10s --start-period=5m --retries=3 \
   CMD python -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/health' % os.environ.get('EXTENSION_PORT','8765'), timeout=5)"
 
 ENTRYPOINT ["/app/deploy/entrypoint.sh"]

@@ -34,7 +34,13 @@ class KeywordMatch:
     missing_groups: list[str] = field(default_factory=list)  # groups with no match
 
 
+# Facebook sometimes loses line breaks between blocks: "requiredMust have", "PROTECTIONQuantity".
+# A word boundary is put back where a lowercase letter meets a capital (or CAPS meet a Word).
+_GLUED_WORDS_RE = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
 def _normalize(text: str) -> str:
+    text = _GLUED_WORDS_RE.sub(" ", text)
     return text.replace("’", "'").replace("ʼ", "'").lower()
 
 

@@ -81,3 +81,8 @@ def test_scam_check_result_defaults() -> None:
 
 def test_scam_check_result_has_no_personal_data_fields() -> None:
     assert set(ScamCheckResult.model_fields) == {"level", "red_flags", "green_flags", "checked_at"}
+
+
+def test_hidden_facebook_label_is_removed_from_text() -> None:
+    assert make_post(text="Facebook\nFire stopper needed").text == "Fire stopper needed"
+    assert make_post(text="Facebook Marketplace deal").text == "Facebook Marketplace deal"

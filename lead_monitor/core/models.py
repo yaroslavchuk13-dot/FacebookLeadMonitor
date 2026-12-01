@@ -48,6 +48,16 @@ class FacebookPost(BaseModel):
     def _facebook_url(cls, value: str | None) -> str | None:
         return None if value is None else _check_facebook_url(value)
 
+    @field_validator("text", mode="before")
+    @classmethod
+    def _drop_facebook_label(cls, value: object) -> object:
+        # Facebook puts a hidden "Facebook" label in front of some posts; it is not the author's text.
+        if isinstance(value, str):
+            stripped = value.strip()
+            if stripped.startswith("Facebook\n"):
+                return stripped.removeprefix("Facebook\n")
+        return value
+
     @property
     def is_anonymous(self) -> bool:
         return self.author_profile_url is None

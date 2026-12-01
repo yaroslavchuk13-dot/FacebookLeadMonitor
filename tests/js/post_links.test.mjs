@@ -121,3 +121,10 @@ test("fallback post url is stable and ignores case/spacing", () => {
   // not mistaken for a real post link
   assert.equal(canonicalPostUrl(a, "g1"), null);
 });
+
+test("fallback post url survives lost line breaks and the hidden 'Facebook' label", () => {
+  const { fallbackPostUrl } = globalThis.FLM.postLinks;
+  const spaced = fallbackPostUrl("g1", "x", "Fixer required\nMust have experience");
+  assert.equal(fallbackPostUrl("g1", "x", "Fixer requiredMust have experience"), spaced);
+  assert.equal(fallbackPostUrl("g1", "x", "Facebook\nFixer required\nMust have experience"), spaced);
+});

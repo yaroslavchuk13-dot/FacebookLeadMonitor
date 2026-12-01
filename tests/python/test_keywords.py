@@ -145,3 +145,9 @@ def test_found_in_group_returns_words_as_written() -> None:
     text = "Fire stopper required in GREENWICH, site SE10 0AA, Greenwich peninsula"
     assert f.found_in_group(text, "location") == ["GREENWICH", "SE10"]
     assert f.found_in_group(text, "nope") == []
+
+
+def test_words_glued_by_lost_line_breaks_are_split() -> None:
+    f = KeywordFilter(groups={"trade": ["fire protection"], "offer": ["required"]})
+    assert f.match("Fixer requiredMust have PASSIVE FIRE PROTECTIONQuantity Surveyor").is_lead
+    assert not f.match("Fixer unrequired").is_lead  # still whole words only

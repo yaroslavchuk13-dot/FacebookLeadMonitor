@@ -134,7 +134,9 @@
    * author + text, so the same post always gets the same URL (deduplication works).
    */
   function fallbackPostUrl(groupId, authorKey, text) {
-    const key = `${authorKey ?? ""}\n${String(text ?? "").toLowerCase().replace(/\s+/g, " ").trim()}`;
+    // All whitespace dropped: Facebook sometimes loses line breaks ("requiredMust"), the link must not change.
+    const body = String(text ?? "").replace(/^\s*Facebook\n/, "").toLowerCase().replace(/\s+/g, "");
+    const key = `${authorKey ?? ""}\n${body}`;
     const id = fnv1a(key) + fnv1a(key, 0x2c9277b5);
     return `${FB}/groups/${encodeURIComponent(groupId)}/?flm_post=${id}`;
   }

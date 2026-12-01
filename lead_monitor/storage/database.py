@@ -3,7 +3,8 @@
 Duplicates:
   * the same post_url is stored only once (add_post returns None for it);
   * the same author + same text seen before (e.g. cross-posted to several groups)
-    is stored with is_duplicate=1 and is never a lead.
+    is stored with is_duplicate=1; it is not a lead again only if that text was already
+    sent as a lead in the last REPEAT_LEAD_DAYS days.
 """
 
 import hashlib
@@ -18,6 +19,8 @@ from typing import Any
 
 from lead_monitor.core.models import FacebookPost
 from lead_monitor.filters.keywords import KeywordMatch
+
+REPEAT_LEAD_DAYS = 7  # the same job text is sent again only after this many days
 
 # Each item upgrades the schema by one version (PRAGMA user_version). Append only — never edit.
 MIGRATIONS: list[str] = [
@@ -100,9 +103,13 @@ class StoredPost:
 
 
 def content_hash(post: FacebookPost) -> str:
-    """Same author + same text (ignoring case and spacing) -> same hash."""
+    """Same author + same text (ignoring case and spacing) -> same hash.
+
+    All whitespace is dropped: Facebook sometimes loses the line breaks ("requiredMust have"),
+    and the same post must still be recognised.
+    """
     author = post.author_profile_url or post.author_name or ""
-    text = re.sub(r"\s+", " ", post.text).strip().lower()
+    text = re.sub(r"\s+", "", post.text).lower()
     return hashlib.sha256(f"{author}\n{text}".encode()).hexdigest()
 
 
@@ -153,7 +160,17 @@ class Database:
                 ).fetchone()
                 is not None
             )
-            is_lead = match.is_lead and not is_duplicate
+            # Not a lead again only if the same text was already a lead recently. A copy that was
+            # never sent (too old, cut by "See more") must not block a fresh repost forever.
+            since = (datetime.now(UTC) - timedelta(days=REPEAT_LEAD_DAYS)).isoformat(timespec="seconds")
+            sent_recently = (
+                self._conn.execute(
+                    "SELECT 1 FROM posts WHERE content_hash = ? AND is_lead = 1 AND saved_at >= ? LIMIT 1",
+                    (digest, since),
+                ).fetchone()
+                is not None
+            )
+            is_lead = match.is_lead and not sent_recently
             cursor = self._conn.execute(
                 """
                 INSERT INTO posts (post_url, group_id, group_name, author_name, author_profile_url,

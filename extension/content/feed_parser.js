@@ -246,8 +246,9 @@
         (el) => !el.querySelector('[dir="auto"]') && !el.closest(NOT_TEXT),
       );
     }
-    const parts = [...new Set(blocks.map((el) => cleanText(el.innerText)).filter(Boolean))];
-    return cleanText(parts.join("\n")).slice(0, MAX_TEXT_LENGTH);
+    const parts = [...new Set(blocks.map((el) => cleanText(el.innerText)).filter(Boolean))]
+      .filter((part) => part !== "Facebook"); // hidden label in front of some posts, not the author's text
+    return cleanText(parts.join("\n")).replace(/^Facebook\n/, "").slice(0, MAX_TEXT_LENGTH);
   }
 
   /**

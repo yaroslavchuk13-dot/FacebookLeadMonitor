@@ -15,6 +15,11 @@ LEADS = [
     "Need a fire stopper in Croydon, £200 a day, start Monday",
     "We're hiring passive fire operatives for a site in SE10, immediate start",
     "2 x firestoppers wanted, Canary Wharf, CIS £220/day",
+    # real post from the server (01.12.2026)
+    "JOIN OUR FIRE STOPPING TEAM – WORK AVAILABLE NOW!\nWe are currently seeking an experienced "
+    "Fire Stopping Operative for an upcoming project in London. We need someone reliable",
+    # Facebook lost the line breaks: "requiredMust", "LondonMust"
+    "Firestopper and/or Fixer requiredMust have experience with fire board installationLondon SE1",
 ]
 
 NOT_LEADS = [
