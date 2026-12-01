@@ -10,13 +10,16 @@ UNIT_WORDS = {
     "day": r"(?:per\s*day|p/?d|/\s*day|a\s*day|daily|pd|per\s*shift|/\s*shift|day)",
     "week": r"(?:per\s*week|p/?w|/\s*week|a\s*week|weekly|pw)",
     "m2": r"(?:per\s*(?:m2|m²|sqm|square\s*met(?:re|er))|/\s*(?:m2|m²|sqm))",
+    "year": r"(?:per\s*annum|p\.\s?a\.?|pa|per\s*year|a\s*year|/\s*(?:year|yr|annum)|annually|salary)",
 }
-UNIT_LABELS = {"hour": "год", "day": "день", "week": "тиждень", "m2": "м²"}
+UNIT_LABELS = {"hour": "год", "day": "день", "week": "тиждень", "m2": "м²", "year": "рік"}
 
 _UNIT_RX = "|".join(f"(?P<{name}>{rx})" for name, rx in UNIT_WORDS.items())
-_AMOUNT = r"(?P<amount>\d{1,4}(?:[.,]\d{1,2})?)"
+# "60,000" (thousands) before "27,50" (decimal comma); "60k" = 60 000
+_NUMBER = r"(?:\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,6}(?:[.,]\d{1,2})?)(?:\s?k(?![a-z]))?"
+_AMOUNT = rf"(?P<amount>{_NUMBER})"
 # "£27.50 per hour", "£25/h", "£250 a day", "£ 220/day"
-POUND_RX = re.compile(rf"£\s?{_AMOUNT}(?:\s*(?:-|to|–)\s*£?\s?(?P<amount2>\d{{1,4}}(?:[.,]\d{{1,2}})?))?\s*(?:{_UNIT_RX})?(?!\w)", re.I)
+POUND_RX = re.compile(rf"£\s?{_AMOUNT}(?:\s*(?:-|to|–)\s*£?\s?(?P<amount2>{_NUMBER}))?\s*(?:{_UNIT_RX})?(?!\w)", re.I)
 # "140£ per day" (pound sign after the number)
 POUND_AFTER_RX = re.compile(rf"(?<![\d.,£]){_AMOUNT}\s?£\s*(?:{_UNIT_RX})?(?!\w)", re.I)
 # "27.50 per hour", "250 per day" (no £ sign): only explicit units, so "10 hour days" is not pay
@@ -25,6 +28,7 @@ _PLAIN_UNITS = {
     "day": r"(?:per\s*day|p/d|/\s*day|a\s*day|pd)",
     "week": r"(?:per\s*week|p/w|/\s*week|pw)",
     "m2": UNIT_WORDS["m2"],
+    "year": r"(?:per\s*annum|per\s*year|a\s*year)",
 }
 PLAIN_RX = re.compile(
     rf"(?<![\d£.,]){_AMOUNT}\s*(?:{'|'.join(f'(?P<{n}>{rx})' for n, rx in _PLAIN_UNITS.items())})(?!\w)",
@@ -46,11 +50,18 @@ class Pay:
 
 
 def _money(value: float) -> str:
-    return f"£{value:.2f}" if value != int(value) else f"£{int(value)}"
+    return f"£{value:.2f}" if value != int(value) else f"£{int(value):,}"
 
 
 def _to_float(text: str) -> float:
-    return float(text.replace(",", "."))
+    text = text.strip().lower()
+    thousand = text.endswith("k")
+    text = text.removesuffix("k").strip()
+    if re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?", text):
+        value = float(text.replace(",", ""))  # "60,000"
+    else:
+        value = float(text.replace(",", "."))  # "27,50"
+    return value * 1000 if thousand else value
 
 
 def _unit(match: re.Match[str]) -> str | None:
@@ -66,7 +77,7 @@ def extract_pay(text: str) -> list[Pay]:
             if any(m.start() in span for span in taken):
                 continue
             amount = _to_float(m.group("amount"))
-            unit = _unit(m)
+            unit = _unit(m) or ("year" if amount > DAILY_MAX else None)  # "£60,000" = a salary
             if amount <= 0 or (unit is None and rx is PLAIN_RX):
                 continue
             amount_to = _to_float(m.group("amount2")) if "amount2" in m.groupdict() and m.group("amount2") else None
@@ -84,6 +95,33 @@ def shift_hours(text: str) -> int | None:
         if 6 <= hours <= 14:
             return hours
     return None
+
+
+WEEK_DAYS = 5
+YEAR_DAYS = 260  # working days in a year (52 weeks x 5)
+HOURLY_MAX = 40  # "£60" without a unit is a day rate: nobody pays £60 an hour on site
+DAILY_MAX = 2000  # "£60,000" without a unit is a yearly salary
+
+
+def day_rate(text: str) -> float | None:
+    """The best pay of the post per working day, or None if the post gives no usable pay.
+
+    "£25 per hour" -> 200 (8-hour day, or the hours the post states), "£1000 a week" -> 200,
+    "£60" (no unit) -> 60. Prices per m² say nothing about the day and are ignored.
+    """
+    rates: list[float] = []
+    for pay in extract_pay(text):
+        top = pay.amount_to or pay.amount
+        unit = pay.unit or ("hour" if top < HOURLY_MAX else "day" if top <= DAILY_MAX else "year")
+        if unit == "hour":
+            rates.append(top * (shift_hours(text) or DEFAULT_DAY_HOURS))
+        elif unit == "day":
+            rates.append(top)
+        elif unit == "week":
+            rates.append(top / WEEK_DAYS)
+        elif unit == "year":
+            rates.append(top / YEAR_DAYS)
+    return max(rates) if rates else None
 
 
 def describe_pay(text: str) -> str:

@@ -176,6 +176,9 @@ anyone got work
 anyone have work
 # "Anyone need a fire stopper?" — a worker offering himself. "if anyone needs more info" is NOT excluded.
 re:\banyone (?:need|want)s? (?:an? |any |some )?(?:(?:\d+|experienced|good|reliable|skilled) ){0,2}(?:fire ?stopp?ers?|fitters?|labou?rers?|workers?|operatives?|carpenters?|hands?)\b
+# Офісні вакансії в пасивному протипожежному захисті (не робота на об'єкті)
+quantity surveyor*
+estimator*
 # Реклама курсів, продаж
 for sale
 get registered

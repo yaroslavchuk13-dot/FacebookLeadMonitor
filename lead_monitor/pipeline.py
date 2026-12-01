@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 
 from lead_monitor.core.models import FacebookPost
 from lead_monitor.filters.keywords import KeywordFile, KeywordMatch
+from lead_monitor.filters.pay import day_rate
 from lead_monitor.filters.post_time import parse_posted_text
 from lead_monitor.storage.database import Database, StoredPost
 
@@ -36,11 +37,13 @@ class PostProcessor:
         keywords: KeywordFile,
         lead_handlers: list[LeadHandler] | None = None,
         max_age_hours: float | None = None,
+        min_day_rate: float = 0,
     ) -> None:
         self.database = database
         self.keywords = keywords
         self.lead_handlers = lead_handlers if lead_handlers is not None else [log_lead]
         self.max_age_hours = max_age_hours
+        self.min_day_rate = min_day_rate
 
     async def handle_posts(self, posts: list[FacebookPost]) -> list[StoredPost]:
         """Saves new posts and calls lead handlers for new leads. Returns the new posts."""
@@ -48,6 +51,7 @@ class PostProcessor:
         now = datetime.now().astimezone()
         new_posts: list[StoredPost] = []
         too_old = 0
+        low_pay = 0
         for post in posts:
             if post.posted_at is None and post.posted_text:
                 posted_at = parse_posted_text(post.posted_text, now)
@@ -58,6 +62,9 @@ class PostProcessor:
                 # Old post seen for the first time (e.g. deeper scrolling): keep it, do not notify.
                 match = KeywordMatch(is_lead=False, matched=match.matched)
                 too_old += 1
+            if match.is_lead and self._pays_too_little(post.text):
+                match = KeywordMatch(is_lead=False, matched=match.matched)
+                low_pay += 1
             stored = await asyncio.to_thread(self.database.add_post, post, match)
             if stored is not None:
                 new_posts.append(stored)
@@ -65,8 +72,8 @@ class PostProcessor:
         leads = [p for p in new_posts if p.is_lead]
         if new_posts:
             log.info(
-                "Saved %d new posts (%d leads, %d duplicates, %d too old to notify), %d already known",
-                len(new_posts), len(leads), sum(p.is_duplicate for p in new_posts), too_old,
+                "Saved %d new posts (%d leads, %d duplicates, %d too old, %d pay too low), %d already known",
+                len(new_posts), len(leads), sum(p.is_duplicate for p in new_posts), too_old, low_pay,
                 len(posts) - len(new_posts),
             )
         for lead in leads:
@@ -76,6 +83,12 @@ class PostProcessor:
                 except Exception:  # one failing handler must not lose the others
                     log.exception("Lead handler %s failed for lead #%d", handler.__name__, lead.id)
         return new_posts
+
+    def _pays_too_little(self, text: str) -> bool:
+        if not self.min_day_rate:
+            return False
+        rate = day_rate(text)
+        return rate is not None and rate < self.min_day_rate  # no pay in the post: still a lead
 
     def _is_too_old(self, post: FacebookPost, now: datetime) -> bool:
         if self.max_age_hours is None or post.posted_at is None:

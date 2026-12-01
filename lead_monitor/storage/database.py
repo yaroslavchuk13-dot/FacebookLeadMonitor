@@ -21,6 +21,8 @@ from lead_monitor.core.models import FacebookPost
 from lead_monitor.filters.keywords import KeywordMatch
 
 REPEAT_LEAD_DAYS = 7  # the same job text is sent again only after this many days
+JOB_KEY_CHARS = 200  # letters (without spaces) compared to recognise the same post
+MIN_JOB_KEY_CHARS = 40  # shorter texts are too generic to call them the same post
 
 # Each item upgrades the schema by one version (PRAGMA user_version). Append only — never edit.
 MIGRATIONS: list[str] = [
@@ -113,6 +115,19 @@ def content_hash(post: FacebookPost) -> str:
     return hashlib.sha256(f"{author}\n{text}".encode()).hexdigest()
 
 
+def _job_key(text: str) -> str:
+    # A text cut by "See more" ends with "… See more": everything from "…" on is not the post.
+    key = re.sub(r"\s+", "", text.split("…")[0]).lower()
+    return key.removeprefix("facebook")[:JOB_KEY_CHARS]  # hidden "Facebook" label glued to the text
+
+
+def same_job(text: str, other: str) -> bool:
+    """True if two texts are the same post: equal beginnings (one may be cut by "See more")."""
+    a, b = _job_key(text), _job_key(other)
+    n = min(len(a), len(b))
+    return n >= MIN_JOB_KEY_CHARS and a[:n] == b[:n]
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -163,12 +178,13 @@ class Database:
             # Not a lead again only if the same text was already a lead recently. A copy that was
             # never sent (too old, cut by "See more") must not block a fresh repost forever.
             since = (datetime.now(UTC) - timedelta(days=REPEAT_LEAD_DAYS)).isoformat(timespec="seconds")
-            sent_recently = (
-                self._conn.execute(
-                    "SELECT 1 FROM posts WHERE content_hash = ? AND is_lead = 1 AND saved_at >= ? LIMIT 1",
-                    (digest, since),
-                ).fetchone()
-                is not None
+            # The same job comes in different shapes: cut by "See more" or full, with or without
+            # the post link, from the author's page or anonymously -> compare the start of the text.
+            sent_recently = match.is_lead and any(
+                row[1] == digest or same_job(post.text, row[0])
+                for row in self._conn.execute(
+                    "SELECT text, content_hash FROM posts WHERE is_lead = 1 AND saved_at >= ?", (since,)
+                )
             )
             is_lead = match.is_lead and not sent_recently
             cursor = self._conn.execute(

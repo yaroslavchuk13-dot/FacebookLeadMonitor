@@ -166,3 +166,39 @@ def test_migration_2_does_not_resend_old_leads(tmp_path: Path) -> None:
     assert upgraded.schema_version == len(MIGRATIONS)
     assert upgraded.pending_leads() == []
     upgraded.close()
+
+
+def test_same_job_from_another_author_or_cut_by_see_more_is_not_sent_again(db: Database) -> None:
+    full = "JOIN OUR FIRE STOPPING TEAM - WORK AVAILABLE NOW! We are seeking an experienced Fire Stopping Operative in London. Call 07000"
+    cut = "JOIN OUR FIRE STOPPING TEAM - WORK AVAILABLE NOW!\nWe are seeking an experienced Fire… See more"
+    db.add_post(make_post(post_url="https://www.facebook.com/groups/g/posts/1/", text=full), LEAD)
+    again = db.add_post(
+        make_post(post_url="https://www.facebook.com/groups/g/?flm_post=1", text=cut, author_profile_url=None),
+        LEAD,
+    )
+    assert again is not None and not again.is_lead
+
+
+def test_different_jobs_with_a_common_short_start_are_both_sent(db: Database) -> None:
+    db.add_post(make_post(post_url="https://www.facebook.com/groups/g/posts/1/", text="Fire stopper needed in Croydon £200"), LEAD)
+    other = db.add_post(make_post(post_url="https://www.facebook.com/groups/g/posts/2/", text="Fire stopper needed in Stratford £220"), LEAD)
+    assert other is not None and other.is_lead
+
+
+def test_one_post_in_four_shapes_is_sent_once(db: Database) -> None:
+    # real case (01.12.2026): the same post came 4 times in different shapes
+    shapes = [
+        "WE'RE HIRING – PASSIVE FIRE PROTECTION\nQuantity Surveyor / Commercial Project Manager Essex / London",
+        "Facebook\nWE'RE HIRING – PASSIVE FIRE PROTECTIONQuantity Surveyor / Commercial Project Manager Essex",
+        "FacebookWE'RE HIRING – PASSIVE FIRE PROTECTION Quantity Surveyor / Commercial Project Ma… See more",
+        "WE'RE HIRING – PASSIVE FIRE PROTECTIONQuantity Surveyor / Commercial Project Manager Essex / London / South East",
+    ]
+    sent = []
+    for n, text in enumerate(shapes):
+        author = None if n % 2 else "https://www.facebook.com/tommy"
+        stored = db.add_post(
+            make_post(post_url=f"https://www.facebook.com/groups/g/?flm_post={n}", text=text, author_profile_url=author),
+            LEAD,
+        )
+        sent.append(stored is not None and stored.is_lead)
+    assert sent == [True, False, False, False]

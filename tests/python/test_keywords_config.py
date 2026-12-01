@@ -42,6 +42,8 @@ NOT_LEADS = [
     "Looking for some work in London, fire stopper with own tools, start asap",
     "Fire door fitter looking for a job in London, can start tomorrow",
     "Any fire stopping work available in the midlands or surrounding areas 2 blue cscs fire stoppers",
+    # office job, not on site (real post, 01.12.2026)
+    "WE'RE HIRING – PASSIVE FIRE PROTECTION\nQuantity Surveyor / Commercial Project Manager Essex / London",
     # not a job post
     "Let's welcome our new members to the group! Sean, Ihor, Julius",
     "DBS FIRE IS POORLY TODAY! One of them days where the body says NO",

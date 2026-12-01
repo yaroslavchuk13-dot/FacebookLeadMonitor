@@ -110,3 +110,28 @@ def test_old_posts_are_saved_but_not_leads(tmp_path: Path) -> None:
     row = db.get_lead(1)
     assert row["posted_at"] is not None  # parsed date is stored
     db.close()
+
+
+def test_low_pay_is_saved_but_not_a_lead(tmp_path: Path) -> None:
+    keywords_path = tmp_path / "keywords.txt"
+    keywords_path.write_text("[include]\nfire stopper\n", encoding="utf-8")
+    db = Database(tmp_path / "monitor.db")
+    leads: list[StoredPost] = []
+
+    async def collect(lead: StoredPost) -> None:
+        leads.append(lead)
+
+    def post(n: int, text: str) -> FacebookPost:
+        return FacebookPost(group_id="g1", post_url=f"https://www.facebook.com/groups/g1/posts/{n}/", text=text)
+
+    processor = PostProcessor(db, KeywordFile(keywords_path), [collect], min_day_rate=150)
+    new = asyncio.run(processor.handle_posts([
+        post(1, "Fire stopper needed, £60 a day"),          # too low
+        post(2, "Fire stopper needed, pay £70"),            # too low (no unit = day rate)
+        post(3, "Fire stopper needed, £25 per hour"),       # £200 a day -> lead
+        post(4, "Fire stopper needed, £220/day"),           # lead
+        post(5, "Fire stopper needed, good rates, DM me"),  # pay not stated -> still a lead
+    ]))
+    assert len(new) == 5
+    assert sorted(lead.post.post_url[-3:-1] for lead in leads) == ["/3", "/4", "/5"]
+    db.close()

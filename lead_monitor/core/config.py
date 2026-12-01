@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     keywords_path: Path = Path("config/keywords.txt")
     # Leads published earlier than this are saved but not sent to Telegram.
     lead_max_age_hours: int = Field(default=48, ge=1, le=24 * 30)
+    # Leads paying less than this per day (£, hourly x 8 h) are saved but not sent. 0 = no limit.
+    # Posts without any pay are still sent: the pay may be discussed in private messages.
+    min_day_rate: int = Field(default=150, ge=0, le=2000)
     log_dir: Path = Path("logs")
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
 
