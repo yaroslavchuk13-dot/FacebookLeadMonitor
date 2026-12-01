@@ -28,6 +28,12 @@ LEADS = [
     "Fire stopper wanted in Stratford, company selling point: weekly pay, £200 a day",
     # Facebook lost the line breaks: "requiredMust", "LondonMust"
     "Firestopper and/or Fixer requiredMust have experience with fire board installationLondon SE1",
+    # projects for a period (wanted), also "temp to perm"
+    "Fire stoppers needed for a 3 month project in Canary Wharf, £200 a day",
+    "Fire stoppers needed in SE1, long term project, 6 months+, £220 a day",
+    "Fire stopper required in Croydon, temp to perm, £25 per hour",
+    "Fire stopper required in Croydon, temp-to-permanent, £25 per hour",
+    "Fire stopper needed in London, £1,200 per week",
 ]
 
 NOT_LEADS = [
@@ -46,6 +52,12 @@ NOT_LEADS = [
     "Any fire stopping work available in the midlands or surrounding areas 2 blue cscs fire stoppers",
     # office job, not on site (real post, 01.12.2026)
     "WE'RE HIRING – PASSIVE FIRE PROTECTION\nQuantity Surveyor / Commercial Project Manager Essex / London",
+    # permanent jobs: only projects for a period are wanted
+    "Permanent Fire Stopper position in London, company van, start asap",
+    "We're hiring a fire stopping supervisor, perm role, London SE1",
+    "Fire stopper required in London, £38,000 per annum",
+    "Fire door installer needed in Croydon, salary £32k + van",
+    "Fire stopper wanted, London, £35,000 + benefits package",
     # not a job post
     "Let's welcome our new members to the group! Sean, Ihor, Julius",
     "DBS FIRE IS POORLY TODAY! One of them days where the body says NO",

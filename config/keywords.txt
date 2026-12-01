@@ -178,6 +178,15 @@ anyone got work
 anyone have work
 # "Anyone need a fire stopper?" — a worker offering himself. "if anyone needs more info" is NOT excluded.
 re:\banyone (?:need|want)s? (?:an? |any |some )?(?:(?:\d+|experienced|good|reliable|skilled) ){0,2}(?:fire ?stopp?ers?|fitters?|labou?rers?|workers?|operatives?|carpenters?|hands?)\b
+# Постійна робота (штат, зарплата на рік) — потрібні лише проєкти на певний період.
+# "temp to perm" (спершу тимчасово) НЕ виключається.
+re:(?<!to )(?<!to-)\bpermanent\b
+re:\bperm\s+(?:role|position|job|post|contract|basis|vacanc\w*|opportunit\w*)\b
+re:\bper\s+(?:annum|year)\b
+re:\bsalar(?:y|ies|ied)\b
+re:£\s?\d{2,3}\s?k\b
+re:£\s?\d{2,3},\d{3}\b
+benefits package
 # Офісні вакансії в пасивному протипожежному захисті (не робота на об'єкті)
 quantity surveyor*
 estimator*
