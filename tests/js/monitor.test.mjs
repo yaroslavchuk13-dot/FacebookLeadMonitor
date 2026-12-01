@@ -251,7 +251,21 @@ test("another page twice: the alert says which page Facebook opened", async () =
   await runTick();
   assert.equal(fake.navigations.length, 2);
   assert.equal(alertRequests().length, 1);
-  assert.match(alertRequests()[0].body.message, /not_group \(відкрилась сторінка https:\/\/www\.facebook\.com\/home\.php\)/);
+  const message = alertRequests()[0].body.message;
+  assert.match(message, /^Група aaa: замість групи Facebook відкрив головну сторінку \(https:\/\/www\.facebook\.com\/home\.php\)\./);
+  assert.match(message, /\nПричина: .+\nЩо робити: .+/);
+});
+
+test("a group failing 3 times in a row gets a second alert, then stays quiet", async () => {
+  fake.store.settings.groupIds = ["aaa"];
+  fake.pageResult = { status: "no_feed", posts: [] };
+  for (let i = 0; i < 4; i += 1) {
+    if (fake.store.monitor.groupRetryAt) fake.store.monitor.groupRetryAt.aaa = Date.now() - 1;
+    await runTick();
+  }
+  assert.equal(monitor().groupFailures.aaa, 4);
+  assert.equal(alertRequests().length, 2); // 1st failure and 3rd failure only
+  assert.match(alertRequests()[1].body.message, /не відкривається вже 3 рази поспіль \(~20 хв\)/);
 });
 
 test("page reloaded mid-read ('Frame was removed'): the group is opened again", async () => {

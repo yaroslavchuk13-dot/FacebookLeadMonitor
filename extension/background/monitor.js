@@ -1,5 +1,6 @@
 // Monitor loop: continuous round of the groups (each checked at least every 2.5 min) -> server.
 // Stops completely on a checkpoint / login page — no attempts to bypass it.
+import { failureMessage, REPEATED_FAILURES, repeatedFailureMessage } from "../lib/failures.js";
 import { groupFeedUrl } from "../lib/groups.js";
 import {
   addToOutbox,
@@ -319,13 +320,13 @@ async function visitAndDeliver(settings, monitor, groupId) {
   } else {
     failures[groupId] = (failures[groupId] ?? 0) + 1;
     retryAt[groupId] = Date.now() + timing.failedRetryMs; // not again and again right now
+    // Alert on the first failure in a row (what, why, what to do), and once more if it keeps failing.
+    const kind = visit.status === "no_feed" ? "no_feed" : "error";
     if (failures[groupId] === 1) {
-      // Alert only on the first failure in a row, not on every cycle.
-      const message = visit.status === "no_feed"
-        ? `Не вдалося знайти стрічку групи ${groupId} (немає доступу або змінилася сторінка).`
-        : `Помилка під час перевірки групи ${groupId}: ${visit.error ?? visit.status}` +
-          (visit.pageUrl ? ` (відкрилась сторінка ${visit.pageUrl})` : "");
-      await sendAlert(settings, { kind: visit.status === "no_feed" ? "no_feed" : "error", message, group_id: groupId });
+      await sendAlert(settings, { kind, message: failureMessage(groupId, visit), group_id: groupId });
+    } else if (failures[groupId] === REPEATED_FAILURES) {
+      const message = repeatedFailureMessage(groupId, visit, failures[groupId], timing.failedRetryMs / 60000);
+      await sendAlert(settings, { kind, message, group_id: groupId });
     }
   }
 
