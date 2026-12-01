@@ -181,7 +181,9 @@
       if (text && !/\b(?:comment|like|share|reply)/i.test(text)) return text;
     }
     // Visible text is scrambled: read the tooltip of the timestamp link.
-    for (const a of links.slice(0, 2)) {
+    // No post link at all (href never revealed): the timestamp is one of the link-like elements.
+    const targets = links.length ? links.slice(0, 2) : hoverCandidates(post).slice(0, 2);
+    for (const a of targets) {
       const text = await tooltipTime(a);
       if (text) return text;
     }

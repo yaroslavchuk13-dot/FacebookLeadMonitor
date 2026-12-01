@@ -1,6 +1,7 @@
 """Tests for the SQLite storage."""
 
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -202,3 +203,9 @@ def test_one_post_in_four_shapes_is_sent_once(db: Database) -> None:
         )
         sent.append(stored is not None and stored.is_lead)
     assert sent == [True, False, False, False]
+
+
+def test_posted_after_is_kept_for_the_message(db: Database) -> None:
+    after = datetime(2026, 12, 1, 17, 45, tzinfo=UTC)
+    db.add_post(make_post(posted_after=after), LEAD)
+    assert db.recent_leads()[0]["posted_after"] == after.isoformat()

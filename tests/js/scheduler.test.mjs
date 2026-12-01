@@ -9,6 +9,7 @@ import {
   needsDeepScan,
   pickBackupGroup,
   pickNextGroup,
+  postedAfter,
   rememberPosts,
   queueFromNotifications,
   nextGroupIndex,
@@ -121,4 +122,13 @@ test("remembered post links: no duplicates, newest last, capped, fallback links 
   assert.deepEqual(rememberPosts(["u1", "u2"], [p(1)]), ["u2", "u1"]);
   assert.deepEqual(rememberPosts(["u1", "u2"], [p(3)], 2), ["u2", "u3"]);
   assert.deepEqual(rememberPosts([], [p(4, false)]), []);
+});
+
+test("posted_after: the previous regular check of the group, when Facebook hides the time", () => {
+  const now = Date.UTC(2026, 11, 1, 17, 52);
+  const last = now - 7 * 60 * 1000;
+  assert.equal(postedAfter(last, 5, now), new Date(last).toISOString());
+  assert.equal(postedAfter(undefined, 5, now), null); // never visited
+  assert.equal(postedAfter(last, 0, now), null); // nothing known yet: an "unseen" post may be old
+  assert.equal(postedAfter(now - 10 * 60 * 60 * 1000, 5, now), null); // after a break
 });

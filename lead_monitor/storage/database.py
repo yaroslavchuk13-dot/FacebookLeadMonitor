@@ -86,12 +86,17 @@ MIGRATIONS: list[str] = [
     """
     DELETE FROM author_profiles;
     """,
+    # 6: Facebook hides the time of some posts: the previous check of the group bounds it.
+    """
+    ALTER TABLE posts ADD COLUMN posted_after TEXT;
+    """,
 ]
 
 # Columns returned for a lead (Telegram notifier, statistics).
 LEAD_COLUMNS = (
     "id, saved_at, group_id, group_name, author_name, author_profile_url, post_url, text, "
-    "matched_keywords, telegram_message_id, scam_level, scam_red, scam_green, posted_at"
+    "matched_keywords, telegram_message_id, scam_level, scam_red, scam_green, posted_at, "
+    "posted_after"
 )
 
 
@@ -191,8 +196,8 @@ class Database:
                 """
                 INSERT INTO posts (post_url, group_id, group_name, author_name, author_profile_url,
                                    text, content_hash, posted_at, collected_at, saved_at,
-                                   is_duplicate, is_lead, matched_keywords)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                   is_duplicate, is_lead, matched_keywords, posted_after)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     post.post_url,
@@ -208,6 +213,7 @@ class Database:
                     int(is_duplicate),
                     int(is_lead),
                     json.dumps(match.matched, ensure_ascii=False),
+                    post.posted_after.isoformat() if post.posted_after else None,
                 ),
             )
         return StoredPost(

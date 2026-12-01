@@ -60,12 +60,26 @@ def _date_lines(lead: dict[str, Any], now: datetime | None) -> list[str]:
     now = now or datetime.now().astimezone()
     posted_at = _date(lead.get("posted_at"), now)
     found_at = _date(lead.get("saved_at"), now) or now
-    posted = describe_age(posted_at, now) if posted_at else "невідомо (Facebook не показав)"
+    # Facebook hid the time: the post was not there at the previous check of the group.
+    after = _date(lead.get("posted_after"), now) if not posted_at else None
+    if after and not after <= found_at:
+        after = None
     found = found_at.astimezone(now.tzinfo).strftime("%d.%m %H:%M")
     if posted_at:
+        posted = describe_age(posted_at, now)
         minutes = max(0, round((found_at - posted_at).total_seconds() / 60))
         if minutes <= 60:  # older: found by the catch-up round after a break, not the real speed
             found += f" (через {minutes} хв після публікації)" if minutes else " (одразу після публікації)"
+    elif after:
+        local = after.astimezone(now.tzinfo)
+        posted = (
+            f"{local:%d.%m} між {local:%H:%M} і {found_at.astimezone(now.tzinfo):%H:%M} "
+            "(точний час Facebook не показав)"
+        )
+        minutes = max(1, round((found_at - after).total_seconds() / 60))
+        found += f" (не пізніше ніж через {minutes} хв після публікації)"
+    else:
+        posted = "невідомо (Facebook не показав)"
     return [
         f"🕒 <b>Опубліковано:</b> {escape(posted)}",
         f"🔎 <b>Знайдено:</b> {escape(found)}",

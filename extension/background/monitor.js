@@ -13,6 +13,7 @@ import {
   NOTIFICATIONS_INTERVAL_MS,
   pickBackupGroup,
   pickNextGroup,
+  postedAfter,
   rememberPosts,
   queueFromNotifications,
   SEEN_NOTIFICATIONS_LIMIT,
@@ -292,6 +293,7 @@ async function visitAndDeliver(settings, monitor, groupId) {
     ? Math.max(timing.minParseBudgetMs, catchUpBudgetMs(settings.groupIds.length) - timing.pageOverheadMs)
     : null;
   const known = monitor.knownPosts?.[groupId] ?? [];
+  const after = deep ? null : postedAfter(monitor.groupLastVisit?.[groupId], known.length);
   const visit = await visitGroup(
     groupId, monitor.tabId, deep ? DEEP_SCROLL_STEPS : NORMAL_SCROLL_STEPS, budget, known,
   );
@@ -330,6 +332,8 @@ async function visitAndDeliver(settings, monitor, groupId) {
     }
   }
 
+  // New posts were not there at the previous check: the server uses it when Facebook hides the time.
+  if (after) visit.posts = (visit.posts ?? []).map((p) => ({ ...p, posted_after: after }));
   const delivery = await deliver(settings, visit.posts ?? []);
   const knownPosts = { ...monitor.knownPosts };
   if (delivery.sent > 0 || !(visit.posts ?? []).length) {

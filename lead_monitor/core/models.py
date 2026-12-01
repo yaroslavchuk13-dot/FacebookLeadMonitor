@@ -34,6 +34,8 @@ class FacebookPost(BaseModel):
     text: str = Field(min_length=1)
     posted_at: datetime | None = None  # if Facebook shows it
     posted_text: str | None = Field(default=None, max_length=100)  # raw timestamp: "4h", "Yesterday at 10:15"
+    # The previous check of the group, when the post was not there yet: it was published after it.
+    posted_after: datetime | None = None
     collected_at: datetime = Field(default_factory=_utc_now)
 
     @field_validator("group_name", "author_name", "author_profile_url", "posted_text", mode="before")

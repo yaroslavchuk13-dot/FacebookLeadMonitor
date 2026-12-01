@@ -285,3 +285,15 @@ def test_message_shows_how_fast_the_post_was_found() -> None:
     assert "🔎 <b>Знайдено:</b> 24.11 19:05\n" in format_lead(old, now=now)  # no "after", still the time
     unknown = {**LEAD, "saved_at": "2026-11-24T19:05:10+00:00"}
     assert "🔎 <b>Знайдено:</b> 24.11 19:05" in format_lead(unknown, now=now)
+
+
+def test_hidden_time_is_bounded_by_the_previous_check() -> None:
+    # real case (01.12.2026): Facebook showed no time, the bot wrote only "невідомо"
+    now = datetime(2026, 12, 1, 17, 53, tzinfo=UTC)
+    lead = {**LEAD, "posted_at": None, "posted_after": "2026-12-01T17:45:00+00:00",
+            "saved_at": "2026-12-01T17:52:10+00:00"}
+    text = format_lead(lead, now=now)
+    assert "🕒 <b>Опубліковано:</b> 01.12 між 17:45 і 17:52 (точний час Facebook не показав)" in text
+    assert "🔎 <b>Знайдено:</b> 01.12 17:52 (не пізніше ніж через 7 хв після публікації)" in text
+    real = {**lead, "posted_at": "2026-12-01T17:50:00+00:00"}  # the real time wins
+    assert "через 2 хв після публікації" in format_lead(real, now=now)

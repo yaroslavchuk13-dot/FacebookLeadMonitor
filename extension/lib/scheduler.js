@@ -110,6 +110,16 @@ export function needsDeepScan(lastVisitMs, now = Date.now()) {
   return !Number.isFinite(lastVisitMs) || now - lastVisitMs > DEEP_SCAN_AFTER_MS;
 }
 
+/**
+ * When Facebook hides a post's time: the post was not in the group at the previous check, so it was
+ * published after it. ISO time of that check, or null when there is no recent regular check
+ * (first visit, catch-up after a break: an "unseen" post may be old there).
+ */
+export function postedAfter(lastVisitMs, knownCount, now = Date.now()) {
+  if (!knownCount || needsDeepScan(lastVisitMs, now)) return null;
+  return new Date(lastVisitMs).toISOString();
+}
+
 /** How many of the groups are already caught up after a break: { done, total }. */
 export function catchUpProgress(groupIds, lastVisits, now = Date.now()) {
   const done = groupIds.filter((id) => !needsDeepScan(lastVisits?.[id], now)).length;
