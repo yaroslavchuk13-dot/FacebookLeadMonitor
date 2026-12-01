@@ -43,6 +43,7 @@ export const timing = {
   renderWaitMinMs: 1000, // let Facebook render the feed after "load"
   renderWaitMaxMs: 2000,
   emptyFeedRetryMs: 3000,
+  hiccupRetryMs: 5000, // another page / reload mid-read: open the group again after this pause
   // Continuous loop: a short pause between visits; every group is checked at least this often.
   pageOverheadMs: 8000, // opening + rendering a group page (subtracted from the catch-up budget)
   minParseBudgetMs: 10000,
@@ -322,7 +323,8 @@ async function visitAndDeliver(settings, monitor, groupId) {
       // Alert only on the first failure in a row, not on every cycle.
       const message = visit.status === "no_feed"
         ? `Не вдалося знайти стрічку групи ${groupId} (немає доступу або змінилася сторінка).`
-        : `Помилка під час перевірки групи ${groupId}: ${visit.error ?? visit.status}`;
+        : `Помилка під час перевірки групи ${groupId}: ${visit.error ?? visit.status}` +
+          (visit.pageUrl ? ` (відкрилась сторінка ${visit.pageUrl})` : "");
       await sendAlert(settings, { kind: visit.status === "no_feed" ? "no_feed" : "error", message, group_id: groupId });
     }
   }
@@ -402,8 +404,25 @@ async function deliver(settings, posts) {
 
 // --- visiting a group --------------------------------------------------------------
 
-/** Opens the group in the monitor tab and parses it. Returns { status, tabId, posts?, error? }. */
+/**
+ * Opens the group in the monitor tab and parses it. Returns { status, tabId, posts?, error? }.
+ * A short hiccup (Facebook showed another page, or reloaded the page mid-read) gets one more
+ * visit a few seconds later instead of waiting 10 minutes for the next try.
+ */
 async function visitGroup(groupId, tabId, scrollSteps = NORMAL_SCROLL_STEPS, timeBudgetMs = null, knownUrls = []) {
+  const visit = await visitGroupOnce(groupId, tabId, scrollSteps, timeBudgetMs, knownUrls);
+  if (!isHiccup(visit)) return visit;
+  await sleep(timing.hiccupRetryMs);
+  return visitGroupOnce(groupId, visit.tabId ?? tabId, scrollSteps, timeBudgetMs, knownUrls);
+}
+
+/** Failures that usually pass by themselves on the next opening of the page. */
+function isHiccup(visit) {
+  if (visit.status === "not_group") return true;
+  return visit.status === "error" && /Frame with ID|was removed|не вдалося прочитати/i.test(visit.error ?? "");
+}
+
+async function visitGroupOnce(groupId, tabId, scrollSteps, timeBudgetMs, knownUrls) {
   let tab;
   try {
     tab = await ensureTab(tabId);
@@ -419,7 +438,7 @@ async function visitGroup(groupId, tabId, scrollSteps = NORMAL_SCROLL_STEPS, tim
     }
     if (result.status === "ok" && result.posts.length === 0) {
       await sleep(timing.emptyFeedRetryMs); // feed may still be loading
-      result = await parseTab(tab.id, NORMAL_SCROLL_STEPS, null, knownUrls);
+      result = (await parseTab(tab.id, NORMAL_SCROLL_STEPS, null, knownUrls)) ?? result;
     }
     return { ...result, tabId: tab.id };
   } catch (err) {

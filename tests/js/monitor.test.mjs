@@ -105,6 +105,7 @@ Object.assign(timing, {
   renderWaitMinMs: 0,
   renderWaitMaxMs: 0,
   emptyFeedRetryMs: 0,
+  hiccupRetryMs: 0,
   queueGapMinMs: 0,
   queueGapMaxMs: 0,
   stepGapMinMs: 1000, // not slept: singleStep stops the loop after one step
@@ -233,6 +234,46 @@ test("two empty reads in a row give a clear error, the loop goes on", async () =
   assert.match(monitor().lastRun.error, /не вдалося прочитати/);
   assert.doesNotMatch(monitor().lastRun.error, /Cannot read properties/);
   assert.equal(monitor().running, true);
+});
+
+test("Facebook showed another page once: the group is opened again at once, no alert", async () => {
+  const pages = [{ status: "not_group", posts: [], pageUrl: "https://www.facebook.com/" }, okPage(post(1))];
+  fake.pageResult = () => pages.shift() ?? okPage(post(1));
+  await runTick();
+  assert.equal(fake.navigations.length, 2);
+  assert.equal(monitor().lastRun.status, "ok");
+  assert.equal(alertRequests().length, 0);
+  assert.equal(postRequests()[0].body.posts.length, 1);
+});
+
+test("another page twice: the alert says which page Facebook opened", async () => {
+  fake.pageResult = { status: "not_group", posts: [], pageUrl: "https://www.facebook.com/home.php" };
+  await runTick();
+  assert.equal(fake.navigations.length, 2);
+  assert.equal(alertRequests().length, 1);
+  assert.match(alertRequests()[0].body.message, /not_group \(відкрилась сторінка https:\/\/www\.facebook\.com\/home\.php\)/);
+});
+
+test("page reloaded mid-read ('Frame was removed'): the group is opened again", async () => {
+  let calls = 0;
+  fake.pageResult = () => {
+    calls += 1;
+    if (calls === 1) throw new Error("Frame with ID 0 was removed.");
+    return okPage(post(1));
+  };
+  await runTick();
+  assert.equal(fake.navigations.length, 2);
+  assert.equal(monitor().lastRun.status, "ok");
+  assert.equal(alertRequests().length, 0);
+});
+
+test("a timeout is not retried at once (it already took 45 s)", async () => {
+  fake.sendsComplete = false;
+  fake.pageReady = false;
+  Object.assign(timing, { readyPollMs: 5, pageLoadTimeoutMs: 30 });
+  await runTick();
+  assert.equal(fake.navigations.length, 1);
+  assert.equal(alertRequests().length, 1);
 });
 
 test("posts wait in the outbox while the server is down", async () => {

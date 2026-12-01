@@ -333,7 +333,11 @@
     // Catch-up round: scroll until the time budget of this group is used up.
     const deadline = Number.isFinite(options.timeBudgetMs) ? Date.now() + options.timeBudgetMs : Infinity;
     const groupId = groupIdFromLocation();
-    if (!groupId) return { status: "not_group", groupId: null, groupName: null, posts: [] };
+    if (!groupId) {
+      // Facebook sent us somewhere else: report where, to find the reason.
+      const pageUrl = location.origin + location.pathname;
+      return { status: "not_group", groupId: null, groupName: null, posts: [], pageUrl };
+    }
 
     const feed = document.querySelector(FEED);
     if (!feed) return { status: "no_feed", groupId, groupName: groupName(), posts: [] };
