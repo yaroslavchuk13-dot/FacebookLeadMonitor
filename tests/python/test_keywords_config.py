@@ -18,6 +18,12 @@ LEADS = [
     # real post from the server (01.12.2026)
     "JOIN OUR FIRE STOPPING TEAM – WORK AVAILABLE NOW!\nWe are currently seeking an experienced "
     "Fire Stopping Operative for an upcoming project in London. We need someone reliable",
+    # vacancies that the old, too wide [exclude] words rejected
+    "Fire stoppers needed in Canary Wharf, £220 a day. If anyone needs more info DM me",
+    "We are looking for fire stoppers for work in London, start Monday",
+    "Looking for work? We need 2 fire stoppers in Croydon, £25 per hour",
+    "Anyone needing a job? Fire stopper required in SE1, immediate start",
+    "Fire stopper wanted in Stratford, company selling point: weekly pay, £200 a day",
     # Facebook lost the line breaks: "requiredMust", "LondonMust"
     "Firestopper and/or Fixer requiredMust have experience with fire board installationLondon SE1",
 ]
@@ -32,6 +38,9 @@ NOT_LEADS = [
     "We are based in Coventry and travel together in one car",
     "Fire stopper looking for work in London, own tools and CSCS",
     "Anyone need a fire stopper in London? Available from Monday",
+    "Does anyone need 2 experienced firestoppers? We are in London, £200 a day",
+    "Looking for some work in London, fire stopper with own tools, start asap",
+    "Fire door fitter looking for a job in London, can start tomorrow",
     "Any fire stopping work available in the midlands or surrounding areas 2 blue cscs fire stoppers",
     # not a job post
     "Let's welcome our new members to the group! Sean, Ihor, Julius",
