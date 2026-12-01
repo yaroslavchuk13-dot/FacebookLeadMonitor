@@ -18,6 +18,8 @@ LEADS = [
     # real post from the server (01.12.2026)
     "JOIN OUR FIRE STOPPING TEAM – WORK AVAILABLE NOW!\nWe are currently seeking an experienced "
     "Fire Stopping Operative for an upcoming project in London. We need someone reliable",
+    # price work without a price
+    "Fire stoppers, pricework, Stratford E15, start Monday",
     # vacancies that the old, too wide [exclude] words rejected
     "Fire stoppers needed in Canary Wharf, £220 a day. If anyone needs more info DM me",
     "We are looking for fire stoppers for work in London, start Monday",

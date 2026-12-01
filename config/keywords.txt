@@ -62,6 +62,8 @@ day rate
 contract rate
 pay rate
 price work
+pricework
+price-work
 £*
 
 [location]

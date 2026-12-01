@@ -61,7 +61,7 @@ def test_message_has_separate_lines() -> None:
     lines = format_lead(lead, location=["Greenwich"], now=now).split("\n")
     assert lines[0] == "🕒 <b>4 год тому (24.11 13:40)</b>"
     assert lines[1] == "🔥 <b>MKA require 2 fire stoppers for a project in Greenwich.</b>"
-    assert "💷 <b>Оплата:</b> £27.50/год (≈ £220 за 8-год день)" in lines
+    assert "💷 <b>Оплата:</b> £27.50 per hour" in lines
     assert "📍 <b>Місце:</b> Greenwich" in lines
     assert "ℹ️ <b>Додатково:</b>" in lines and "• Start date - ASAP" in lines
     assert "👥 <b>Група:</b> Fire &lt;Stoppers&gt; &amp; Co" in lines
@@ -267,7 +267,7 @@ def test_real_bot_object_can_be_created() -> None:
 
 def test_lead_message_shows_pay() -> None:
     lead = {**LEAD, "text": "Fire stopper required in Moorgate\n9hrs paid\nContract rate £25/h"}
-    assert "💷 <b>Оплата:</b> £25/год (≈ £225 за 9-год день)" in format_lead(lead)
+    assert "💷 <b>Оплата:</b> £25/h" in format_lead(lead)  # exactly as in the post
     no_pay = {**LEAD, "text": "Fire stopper required in Moorgate, rate negotiable"}
     assert "💷 <b>Оплата:</b> Оплата не вказана" not in format_lead(no_pay)
     assert "💷 <b>Оплата:</b> не вказана" in format_lead(no_pay)

@@ -1,7 +1,7 @@
 """Extracts the pay from a job post: "£27.50 per hour", "£250/day", "Contract rate £25/h"."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 DEFAULT_DAY_HOURS = 8
 
@@ -42,7 +42,8 @@ HOURS_RX = re.compile(r"(?<!\d)(\d{1,2})\s*(?:hrs?|hours?)\b(?!\s*(?:notice|driv
 class Pay:
     amount: float
     amount_to: float | None  # "£25-£28 per hour"
-    unit: str | None  # "hour" | "day" | "week" | "m2" | None (not stated)
+    unit: str | None  # "hour" | "day" | "week" | "m2" | "year" | None (not stated)
+    raw: str = field(default="", compare=False)  # exactly as written in the post: "£25 per hour"
 
     def label(self) -> str:
         amount = _money(self.amount) + (f"–{_money(self.amount_to)}" if self.amount_to else "")
@@ -81,7 +82,7 @@ def extract_pay(text: str) -> list[Pay]:
             if amount <= 0 or (unit is None and rx is PLAIN_RX):
                 continue
             amount_to = _to_float(m.group("amount2")) if "amount2" in m.groupdict() and m.group("amount2") else None
-            pay = Pay(amount, amount_to, unit)
+            pay = Pay(amount, amount_to, unit, raw=text[m.start():m.end()].strip(" ,.;:-–"))
             taken.append(range(m.start(), m.end()))
             if pay not in found:
                 found.append(pay)
@@ -124,17 +125,20 @@ def day_rate(text: str) -> float | None:
     return max(rates) if rates else None
 
 
+PRICE_WORK_RX = re.compile(r"\bprice\s*-?\s*work\b", re.I)
+PRICE_WORK_NOTE = "price work (оплата за обсяг виконаної роботи)"
+
+
 def describe_pay(text: str) -> str:
-    """One line for the Telegram message: "£25/год (≈ £225 за 9-год день)" or "не вказана"."""
-    pays = extract_pay(text)
-    if not pays:
-        return "не вказана"
-    parts = [pay.label() for pay in pays[:3]]
-    hourly = next((p for p in pays if p.unit == "hour"), None)
-    if hourly and not any(p.unit == "day" for p in pays):
-        hours = shift_hours(text) or DEFAULT_DAY_HOURS
-        rate = hourly.amount_to or hourly.amount
-        low = hourly.amount * hours
-        day = _money(low) if not hourly.amount_to else f"{_money(low)}–{_money(rate * hours)}"
-        parts[0] += f" (≈ {day} за {hours}-год день)"
-    return ", ".join(parts)
+    """The pay exactly as written in the post: "£27.50 per hour, £220 a day", or "не вказана".
+
+    "Price work" without a price is shown as such: the pay depends on the work done.
+    """
+    parts: list[str] = []
+    for pay in extract_pay(text):
+        if pay.raw and pay.raw.lower() not in (p.lower() for p in parts):
+            parts.append(pay.raw)
+    parts = parts[:3]
+    if PRICE_WORK_RX.search(text) and not any(PRICE_WORK_RX.search(p) for p in parts):
+        parts.append("price work" if parts else PRICE_WORK_NOTE)
+    return ", ".join(parts) if parts else "не вказана"
