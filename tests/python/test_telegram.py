@@ -59,8 +59,9 @@ def test_message_has_separate_lines() -> None:
     }
     now = datetime(2026, 11, 24, 17, 40, tzinfo=UTC)
     lines = format_lead(lead, location=["Greenwich"], now=now).split("\n")
-    assert lines[0] == "🕒 <b>4 год тому (24.11 13:40)</b>"
-    assert lines[1] == "🔥 <b>MKA require 2 fire stoppers for a project in Greenwich.</b>"
+    assert lines[0] == "🔥 <b>MKA require 2 fire stoppers for a project in Greenwich.</b>"
+    assert lines[2] == "🕒 <b>Опубліковано:</b> 4 год тому (24.11 13:40)"
+    assert lines[3].startswith("🔎 <b>Знайдено:</b> ")
     assert "💷 <b>Оплата:</b> £27.50 per hour" in lines
     assert "📍 <b>Місце:</b> Greenwich" in lines
     assert "ℹ️ <b>Додатково:</b>" in lines and "• Start date - ASAP" in lines
@@ -80,7 +81,8 @@ def test_title_from_short_first_line() -> None:
 def test_anonymous_lead_and_unknown_date() -> None:
     text = format_lead({**LEAD, "author_name": None, "author_profile_url": None, "matched_keywords": []})
     assert "👤 <b>Автор:</b> Анонімно" in text
-    assert "🕒 <b>Дата допису невідома</b>" in text
+    assert "🕒 <b>Опубліковано:</b> невідомо (Facebook не показав)" in text
+    assert "🔎 <b>Знайдено:</b> " in text  # always there
     assert "📞 <b>Контакт:</b> не вказано — напишіть автору" in text
 
 
@@ -276,6 +278,10 @@ def test_lead_message_shows_pay() -> None:
 def test_message_shows_how_fast_the_post_was_found() -> None:
     now = datetime(2026, 11, 24, 19, 10, tzinfo=UTC)
     lead = {**LEAD, "posted_at": "2026-11-24T19:03:00+00:00", "saved_at": "2026-11-24T19:05:10+00:00"}
-    assert "🕒 <b>7 хв тому (24.11 19:03) · знайдено через 2 хв</b>" in format_lead(lead, now=now)
+    text = format_lead(lead, now=now)
+    assert "🕒 <b>Опубліковано:</b> 7 хв тому (24.11 19:03)" in text
+    assert "🔎 <b>Знайдено:</b> 24.11 19:05 (через 2 хв після публікації)" in text
     old = {**LEAD, "posted_at": "2026-11-20T10:00:00+00:00", "saved_at": "2026-11-24T19:05:10+00:00"}
-    assert "знайдено" not in format_lead(old, now=now)
+    assert "🔎 <b>Знайдено:</b> 24.11 19:05\n" in format_lead(old, now=now)  # no "after", still the time
+    unknown = {**LEAD, "saved_at": "2026-11-24T19:05:10+00:00"}
+    assert "🔎 <b>Знайдено:</b> 24.11 19:05" in format_lead(unknown, now=now)

@@ -44,32 +44,32 @@ def lead_title(text: str) -> str:
     return title if len(title) <= MAX_TITLE_CHARS else title[:MAX_TITLE_CHARS].rstrip() + "…"
 
 
-def _posted(lead: dict[str, Any], now: datetime | None) -> str:
-    raw = lead.get("posted_at")
-    if not raw:
-        return "Дата допису невідома"
+def _date(raw: Any, now: datetime) -> datetime | None:
     try:
-        posted_at = datetime.fromisoformat(raw)
-    except ValueError:
-        return "Дата допису невідома"
+        value = datetime.fromisoformat(raw)
+    except (TypeError, ValueError):
+        return None
+    return value.replace(tzinfo=now.tzinfo) if value.tzinfo is None else value
+
+
+def _date_lines(lead: dict[str, Any], now: datetime | None) -> list[str]:
+    """Two lines in every lead message: when the post was published and when it was found.
+
+    Facebook often hides the publication time; the time the program found the post is always known.
+    """
     now = now or datetime.now().astimezone()
-    if posted_at.tzinfo is None:
-        posted_at = posted_at.replace(tzinfo=now.tzinfo)
-    return describe_age(posted_at, now) + _found_after(lead, posted_at)
-
-
-def _found_after(lead: dict[str, Any], posted_at: datetime) -> str:
-    """" · знайдено через 2 хв": time from publication to saving (Facebook gives minutes only)."""
-    try:
-        saved_at = datetime.fromisoformat(lead["saved_at"])
-    except (KeyError, TypeError, ValueError):
-        return ""
-    if saved_at.tzinfo is None:
-        saved_at = saved_at.replace(tzinfo=posted_at.tzinfo)
-    minutes = max(0, round((saved_at - posted_at).total_seconds() / 60))
-    if minutes > 60:
-        return ""  # an old post found by the catch-up round after a break: not the real speed
-    return f" · знайдено через {minutes} хв" if minutes else " · знайдено одразу"
+    posted_at = _date(lead.get("posted_at"), now)
+    found_at = _date(lead.get("saved_at"), now) or now
+    posted = describe_age(posted_at, now) if posted_at else "невідомо (Facebook не показав)"
+    found = found_at.astimezone(now.tzinfo).strftime("%d.%m %H:%M")
+    if posted_at:
+        minutes = max(0, round((found_at - posted_at).total_seconds() / 60))
+        if minutes <= 60:  # older: found by the catch-up round after a break, not the real speed
+            found += f" (через {minutes} хв після публікації)" if minutes else " (одразу після публікації)"
+    return [
+        f"🕒 <b>Опубліковано:</b> {escape(posted)}",
+        f"🔎 <b>Знайдено:</b> {escape(found)}",
+    ]
 
 
 def format_lead(lead: dict[str, Any], location: list[str] | None = None, now: datetime | None = None) -> str:
@@ -87,8 +87,9 @@ def format_lead(lead: dict[str, Any], location: list[str] | None = None, now: da
     title = lead_title(lead["text"])
     details = extract_details(lead["text"], title=title)
     lines = [
-        f"🕒 <b>{escape(_posted(lead, now))}</b>",
         f"🔥 <b>{escape(title)}</b>",
+        "",
+        *_date_lines(lead, now),
         "",
         f"💷 <b>Оплата:</b> {escape(describe_pay(lead['text']))}",
         f"📍 <b>Місце:</b> {escape(', '.join(location)) if location else 'не вказано'}",
