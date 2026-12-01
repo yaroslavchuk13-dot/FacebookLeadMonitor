@@ -119,6 +119,40 @@
       .trim();
   }
 
+  const BLOCK_TAGS = new Set(["DIV", "P", "LI", "UL", "OL", "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE", "SECTION"]);
+
+  /**
+   * Text of an element with its line breaks. innerText keeps them only while the element is
+   * rendered: Facebook unloads posts far from the screen, and then the lines get glued
+   * ("E14£220 a day", "MondayBlue"). Then the breaks are rebuilt from block tags and <br>.
+   */
+  function textWithBreaks(el) {
+    const text = el?.innerText ?? "";
+    if (text.includes("\n") || !el?.childNodes) return text;
+    let out = "";
+    const newline = () => {
+      if (out && !out.endsWith("\n")) out += "\n";
+    };
+    const walk = (node) => {
+      for (const child of node.childNodes ?? []) {
+        if (child.nodeType === 3) {
+          out += child.nodeValue ?? "";
+        } else if (child.nodeType === 1) {
+          if (child.tagName === "BR") {
+            out += "\n";
+            continue;
+          }
+          const block = BLOCK_TAGS.has(child.tagName);
+          if (block) newline();
+          walk(child);
+          if (block) newline();
+        }
+      }
+    };
+    walk(el);
+    return out.length >= text.trim().length ? out : text;
+  }
+
   /** 32-bit FNV-1a hash as 8 hex chars (stable across runs, no crypto needed). */
   function fnv1a(text, seed = 0x811c9dc5) {
     let hash = seed;
@@ -148,6 +182,7 @@
     fallbackPostUrl,
     isSeeMoreButton,
     isSeeOriginalButton,
+    textWithBreaks,
   };
   globalThis.FLM = Object.assign(globalThis.FLM ?? {}, { postLinks: api });
 })();

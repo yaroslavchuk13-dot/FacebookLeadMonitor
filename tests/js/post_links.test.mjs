@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 import "../../extension/content/post_links.js"; // classic script: fills globalThis.FLM
 
-const { canonicalPostUrl, canonicalProfileUrl, cleanText } = globalThis.FLM.postLinks;
+const { canonicalPostUrl, canonicalProfileUrl, cleanText, textWithBreaks } = globalThis.FLM.postLinks;
 const POST = "https://www.facebook.com/groups/g1/posts/";
 
 test("post url from different link shapes", () => {
@@ -127,4 +127,26 @@ test("fallback post url survives lost line breaks and the hidden 'Facebook' labe
   const spaced = fallbackPostUrl("g1", "x", "Fixer required\nMust have experience");
   assert.equal(fallbackPostUrl("g1", "x", "Fixer requiredMust have experience"), spaced);
   assert.equal(fallbackPostUrl("g1", "x", "Facebook\nFixer required\nMust have experience"), spaced);
+});
+
+// Minimal DOM: elements with tagName/childNodes, text nodes with nodeValue.
+const txt = (value) => ({ nodeType: 3, nodeValue: value });
+const el = (tagName, ...childNodes) => ({ nodeType: 1, tagName, childNodes });
+const glued = (node, innerText) => ({ ...node, innerText });
+
+test("line breaks are rebuilt when Facebook unloaded the post (real post, 01.12.2026)", () => {
+  const message = el("DIV",
+    el("DIV", txt("TEST — Fire Stoppers needed in Canary Wharf, E14")),
+    el("DIV", el("SPAN", txt("£220 a day, start Monday"))),
+    el("DIV", txt("Blue CSCS card required, own tools"), el("BR"), txt("Call 07000 000000")),
+  );
+  const text = textWithBreaks(glued(message, "TEST — Fire Stoppers needed in Canary Wharf, E14£220 a day, start MondayBlue CSCS card required, own toolsCall 07000 000000"));
+  assert.equal(cleanText(text), "TEST — Fire Stoppers needed in Canary Wharf, E14\n£220 a day, start Monday\n" +
+    "Blue CSCS card required, own tools\nCall 07000 000000");
+});
+
+test("rendered text with line breaks is kept as it is", () => {
+  const message = el("DIV", el("DIV", txt("a")), el("DIV", txt("b")));
+  assert.equal(textWithBreaks(glued(message, "line 1\nline 2")), "line 1\nline 2");
+  assert.equal(textWithBreaks(glued(el("SPAN", txt("one line")), "one line")), "one line");
 });
