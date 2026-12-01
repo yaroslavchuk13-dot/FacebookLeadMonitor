@@ -120,11 +120,14 @@ class FakeBot:
     def __init__(self) -> None:
         self.sent: list[dict[str, Any]] = []
         self.fail_with: Exception | None = None
+        self.reject_html = False  # Telegram rejects formatted (HTML) messages only
 
-    async def send_message(self, chat_id: int, text: str, reply_markup: Any = None) -> Any:
+    async def send_message(self, chat_id: int, text: str, reply_markup: Any = None, **kwargs: Any) -> Any:
         if self.fail_with is not None:
             raise self.fail_with
-        self.sent.append({"chat_id": chat_id, "text": text, "markup": reply_markup})
+        if self.reject_html and kwargs.get("parse_mode", "HTML") is not None:
+            raise TelegramBadRequest(method=None, message="Bad Request: message is too long")
+        self.sent.append({"chat_id": chat_id, "text": text, "markup": reply_markup, **kwargs})
         return SimpleNamespace(message_id=1000 + len(self.sent))
 
 
@@ -175,6 +178,24 @@ def test_network_error_keeps_leads_for_later(service) -> None:
     bot.fail_with = None  # internet is back
     assert asyncio.run(svc.deliver_once()) == 1
     assert not svc.last_round_failed
+
+
+def test_rejected_lead_is_sent_as_a_plain_message_not_lost(service) -> None:
+    svc, bot, db = service
+    add_lead(db, 1)
+    bot.reject_html = True
+    assert asyncio.run(svc.deliver_once()) == 1
+    assert db.pending_leads() == []
+    assert "lead text 1" in bot.sent[0]["text"]
+    assert "https://www.facebook.com/groups/g1/posts/1/" in bot.sent[0]["text"]
+
+
+def test_long_post_fits_telegram_limit() -> None:
+    long_lead = {**LEAD, "text": ("Fire stoppers & fitters needed <now> in London. " * 200)}
+    message = format_lead(long_lead)
+    assert len(message) <= 4096
+    assert message.rstrip().endswith("…</blockquote>")
+    assert "&am…" not in message and "&a…" not in message  # an HTML entity is never cut
 
 
 def test_rejected_message_is_skipped_not_retried_forever(service) -> None:

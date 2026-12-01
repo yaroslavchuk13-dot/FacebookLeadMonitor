@@ -152,10 +152,19 @@ class TelegramService:
                 lambda: self.bot.send_message(self.chat_id, self._format(lead), reply_markup=markup)
             )
         except TelegramBadRequest as err:
-            # The message itself is broken — retrying would fail forever. Skip it.
-            log.error("Telegram rejected lead #%d: %s", lead["id"], err)
-            await asyncio.to_thread(self.database.mark_notified, lead["id"], None)
-            return False
+            # The formatted message is broken: send a plain short one instead, so the lead is not lost.
+            log.error("Telegram rejected lead #%d: %s — sending a plain message", lead["id"], err)
+            plain = f"🔥 Новий офер (скорочено)\n\n{lead['text'][:1500]}\n\n{lead['post_url']}"
+            try:
+                message = await self._call(lambda: self.bot.send_message(self.chat_id, plain, parse_mode=None))
+            except TelegramBadRequest as err2:
+                log.error("Telegram rejected the plain message for lead #%d too: %s", lead["id"], err2)
+                await asyncio.to_thread(self.database.mark_notified, lead["id"], None)
+                return False
+            if message is None:
+                return None
+            await asyncio.to_thread(self.database.mark_notified, lead["id"], message.message_id)
+            return True
         if message is None:
             return None
         await asyncio.to_thread(self.database.mark_notified, lead["id"], message.message_id)

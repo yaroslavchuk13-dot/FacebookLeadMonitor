@@ -11,7 +11,8 @@ from lead_monitor.filters.job_details import extract_details
 from lead_monitor.filters.pay import describe_pay
 from lead_monitor.filters.post_time import describe_age
 
-MAX_TEXT_CHARS = 3500  # Telegram limit is 4096 for the whole message
+MAX_TEXT_CHARS = 3500  # the post text alone; the whole message is cut to MAX_MESSAGE_CHARS
+MAX_MESSAGE_CHARS = 4096  # Telegram limit for one message
 FALLBACK_LINK_MARK = "flm_post="  # see extension/content/post_links.js fallbackPostUrl
 
 ALERT_ICONS = {
@@ -106,10 +107,22 @@ def format_lead(lead: dict[str, Any], location: list[str] | None = None, now: da
     scam = format_scam(lead)
     if scam:
         lines += ["", *scam]
-    lines += ["", f"<blockquote expandable>{escape(text)}</blockquote>"]
-    if is_fallback_link(lead["post_url"]):
-        lines.append("<i>Посилання на сам допис не знайдено — кнопка відкриє групу.</i>")
-    return "\n".join(lines)
+    footer = (
+        ["<i>Посилання на сам допис не знайдено — кнопка відкриє групу.</i>"]
+        if is_fallback_link(lead["post_url"])
+        else []
+    )
+    # The whole message must fit Telegram's limit, or Telegram rejects it and the lead is lost:
+    # the quoted text gets whatever room the other lines leave.
+    head = "\n".join(lines)
+    room = MAX_MESSAGE_CHARS - len(head) - sum(len(f) + 1 for f in footer) - 50
+    quote = escape(text)
+    if len(quote) > room:
+        cut = text  # cut the raw text (not the escaped one: "&amp;" must not be split)
+        while cut and len(escape(cut)) + 1 > room:
+            cut = cut[: len(cut) - max(1, len(escape(cut)) + 1 - room)]
+        quote = escape(cut.rstrip()) + "…"
+    return "\n".join([head, "", f"<blockquote expandable>{quote}</blockquote>", *footer])
 
 
 MAX_SCAM_REASONS = 4
