@@ -74,7 +74,11 @@ async def run(settings: Settings) -> None:
     database = Database(settings.database_path)
     keywords = KeywordFile(settings.keywords_path)
     keywords.get()  # log the loaded keywords at startup
-    state = MonitorState()
+    state = MonitorState(
+        night_start_hour=settings.night_pause_start_hour, night_end_hour=settings.night_pause_end_hour,
+    )
+    if state.night_start_hour is not None and state.night_end_hour is not None:
+        log.info("Night pause: %02d:00-%02d:00 (server time)", state.night_start_hour, state.night_end_hour)
     log.info("Database: %s | %s", settings.database_path, database.stats())
 
     telegram = None

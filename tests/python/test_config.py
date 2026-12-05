@@ -8,7 +8,7 @@ from lead_monitor.core.config import BASE_DIR, Settings
 ENV_NAMES = [
     "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "AI_PROVIDER", "OLLAMA_BASE_URL",
     "OLLAMA_MODEL", "OPENAI_API_KEY", "OPENAI_MODEL", "DATABASE_PATH", "KEYWORDS_PATH", "LOG_DIR",
-    "LOG_LEVEL", "EXTENSION_PORT", "EXTENSION_TOKEN",
+    "LOG_LEVEL", "EXTENSION_PORT", "EXTENSION_TOKEN", "NIGHT_PAUSE_START_HOUR", "NIGHT_PAUSE_END_HOUR",
 ]
 
 
@@ -29,6 +29,15 @@ def test_defaults() -> None:
     assert s.extension_port == 8765
     assert s.log_level == "INFO"
     assert s.telegram_bot_token is None
+
+
+def test_night_pause_is_midnight_to_six_unless_turned_off() -> None:
+    s = make()
+    assert (s.night_pause_start_hour, s.night_pause_end_hour) == (0, 6)
+    off = make(night_pause_start_hour="", night_pause_end_hour="")
+    assert (off.night_pause_start_hour, off.night_pause_end_hour) == (None, None)
+    with pytest.raises(ValidationError):
+        make(night_pause_end_hour=24)
 
 
 def test_relative_paths_resolved_from_project_folder() -> None:

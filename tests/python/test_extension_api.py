@@ -158,6 +158,22 @@ def test_invalid_alert_rejected(body: Any) -> None:
 # --- /api/control (pause from Telegram) and the "alive" mark -----------------------------
 
 
+def test_control_reports_the_night_pause_and_gives_no_profile_checks() -> None:
+    from datetime import datetime
+
+    from lead_monitor.core.state import MonitorState
+
+    hour = datetime.now().hour  # a one-hour "night" around now
+    state = MonitorState(night_start_hour=hour, night_end_hour=(hour + 1) % 24)
+
+    async def runner() -> Any:
+        async with TestClient(TestServer(create_app(TOKEN, state=state))) as client:
+            return await (await client.get("/api/control", headers=AUTH)).json()
+
+    assert asyncio.run(runner()) == {"paused": True, "profile_check": None}
+    assert state.paused is False  # the Telegram /pause flag is not touched
+
+
 def test_control_reports_pause_and_marks_extension_alive() -> None:
     from lead_monitor.core.state import MonitorState
 

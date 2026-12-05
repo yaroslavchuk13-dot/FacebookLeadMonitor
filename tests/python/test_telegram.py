@@ -113,6 +113,9 @@ def test_status_text() -> None:
     state = MonitorState(extension_running=True, last_seen=time.time() - 30)
     assert "працює" in format_status(state, stats, (5, 1))
     assert "30 с тому" in format_status(state, stats, (5, 1))
+    hour = time.localtime().tm_hour
+    night = MonitorState(extension_running=True, night_start_hour=hour, night_end_hour=(hour + 1) % 24)
+    assert f"нічна пауза до {(hour + 1) % 24:02d}:00" in format_status(night, stats, (5, 1))
 
 
 # --- delivery ------------------------------------------------------------------------------

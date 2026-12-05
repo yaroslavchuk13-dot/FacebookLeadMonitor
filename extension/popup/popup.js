@@ -44,7 +44,7 @@ function renderMonitor() {
 
   const lines = [];
   if (m.lastRun?.status === "paused") {
-    lines.push(`⏸ Пауза з Telegram (о ${formatTime(m.lastRun.at)}). /resume у боті — продовжити.`);
+    lines.push(`⏸ Пауза: нічна (00:00–06:00) або /pause у Telegram (о ${formatTime(m.lastRun.at)}).`);
   } else if (m.lastRun) {
     const r = m.lastRun;
     lines.push(`Остання перевірка: ${r.groupName ?? r.groupId} о ${formatTime(r.at)}`);

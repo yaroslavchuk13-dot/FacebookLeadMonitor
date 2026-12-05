@@ -189,6 +189,8 @@ def _ago(seconds: float | None) -> str:
 def format_status(state: MonitorState, stats: dict[str, int], keywords: tuple[int, int]) -> str:
     if state.paused:
         mode = "⏸ пауза (команда /resume — продовжити)"
+    elif state.is_night():
+        mode = f"🌙 нічна пауза до {state.night_end_hour:02d}:00"
     elif state.extension_running:
         mode = "▶️ працює"
     else:

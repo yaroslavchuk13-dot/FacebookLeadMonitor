@@ -73,8 +73,9 @@ async def control(request: web.Request) -> web.Response:
     state = request.app[STATE_KEY]
     state.extension_running = True  # it asks -> it is monitoring
     checker = request.app[SCAM_KEY]
-    task = None if state.paused or checker is None else await checker.next_task()
-    return web.json_response({"paused": state.paused, "profile_check": task})
+    paused = state.is_paused()
+    task = None if paused or checker is None else await checker.next_task()
+    return web.json_response({"paused": paused, "profile_check": task})
 
 
 async def receive_profile_result(request: web.Request) -> web.Response:

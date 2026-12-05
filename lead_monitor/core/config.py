@@ -46,6 +46,12 @@ class Settings(BaseSettings):
     log_dir: Path = Path("logs")
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
 
+    # Night pause (hours in TZ, the server's time zone): no Facebook visits from start to end,
+    # to save the account and the server. Posts of the night are caught up after it.
+    # Either empty = no night pause.
+    night_pause_start_hour: int | None = Field(default=0, ge=0, le=23)
+    night_pause_end_hour: int | None = Field(default=6, ge=0, le=23)
+
     # Chrome extension bridge
     extension_port: int = Field(default=8765, ge=1024, le=65535)
     extension_token: SecretStr | None = None
@@ -55,6 +61,8 @@ class Settings(BaseSettings):
         "telegram_chat_id",
         "openai_api_key",
         "extension_token",
+        "night_pause_start_hour",
+        "night_pause_end_hour",
         mode="before",
     )
     @classmethod
