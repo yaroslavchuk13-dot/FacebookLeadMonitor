@@ -254,21 +254,60 @@
     return cleanText(parts.join("\n")).replace(/^Facebook\n/, "").slice(0, MAX_TEXT_LENGTH);
   }
 
+  // Reels and videos inside a post: their "See more" opens the reel viewer (/reel/…) instead of
+  // expanding the text, and the group page is gone. Such buttons are never clicked.
+  const MEDIA_LINK = 'a[href*="/reel/"], a[href*="/reels/"], a[href*="/videos/"], a[href*="/watch"]';
+  const BACK_WAIT_MS = 2000;
+  // Posts where a click led away from the group: never clicked again during this visit.
+  const leftPageOnClick = new WeakSet();
+
+  /** True for a button of the post's own text, not of a reel / video / attachment in it. */
+  function isTextButton(button, post) {
+    if (button.closest(MEDIA_LINK)) return false;
+    if (button.closest(MESSAGE)) return true;
+    // The post has a text block, and this button is outside it: it belongs to an attachment.
+    if (own(post, MESSAGE).length) return false;
+    // No text block found: click only when the post has no reel or video at all.
+    return !post.querySelector("video") && !own(post, MEDIA_LINK).length;
+  }
+
   /**
-   * Clicks the buttons accepted by `isTarget` inside posts (not in comments).
+   * Buttons accepted by `isTarget` (not in comments, not on reels). "See more" only of the post's
+   * own text; "See original" may sit under the text block, so for it only reel links are excluded.
+   */
+  function textButtons(post, isTarget) {
+    if (leftPageOnClick.has(post)) return [];
+    const strict = isTarget === isSeeMoreButton;
+    return own(post, '[role="button"]').filter(
+      (b) => isTarget(b.innerText) && (strict ? isTextButton(b, post) : !b.closest(MEDIA_LINK)),
+    );
+  }
+
+  /**
+   * Clicks the buttons accepted by `isTarget` inside posts (not in comments, not on reels).
+   * If a click opened another page anyway, goes back to the group and stops clicking in that post.
    * Returns how many were clicked.
    */
   async function clickButtons(posts, isTarget) {
-    const buttons = posts
-      .flatMap((post) => own(post, '[role="button"]'))
-      .filter((b) => isTarget(b.innerText))
+    const groupPath = location.pathname;
+    const targets = posts
+      .flatMap((post) => textButtons(post, isTarget).map((button) => ({ post, button })))
       .slice(0, MAX_CLICKS_PER_PASS);
-    for (const button of buttons) {
+    let clicked = 0;
+    for (const { post, button } of targets) {
+      if (leftPageOnClick.has(post)) continue;
       button.click();
+      clicked += 1;
       await sleep(randomBetween(CLICK_PAUSE_MIN_MS, CLICK_PAUSE_MAX_MS));
+      if (location.pathname !== groupPath) {
+        leftPageOnClick.add(post);
+        history.back();
+        await sleep(BACK_WAIT_MS);
+        if (location.pathname !== groupPath) break; // still away: the monitor reopens the group
+      }
     }
-    if (buttons.length) await sleep(AFTER_CLICKS_WAIT_MS);
-    return buttons.length;
+    if (clicked) await sleep(AFTER_CLICKS_WAIT_MS);
+    return clicked;
   }
 
   /**
@@ -284,9 +323,9 @@
     return { originals, seeMore };
   }
 
-  /** True while the post still shows its "See more" button: the text read from it is cut. */
+  /** True while the post's text still shows its "See more" button: the text read from it is cut. */
   function isTruncated(post) {
-    return own(post, '[role="button"]').some((button) => isSeeMoreButton(button.innerText));
+    return textButtons(post, isSeeMoreButton).length > 0;
   }
 
   /**
@@ -451,5 +490,9 @@
     }
   }
 
-  globalThis.FLM = Object.assign(globalThis.FLM ?? {}, { parseFeed, diagnoseFeed });
+  globalThis.FLM = Object.assign(globalThis.FLM ?? {}, {
+    parseFeed,
+    diagnoseFeed,
+    feedInternals: { clickButtons, isTruncated }, // unit tests only
+  });
 })();
