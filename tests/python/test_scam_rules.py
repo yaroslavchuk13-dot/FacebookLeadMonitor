@@ -98,3 +98,14 @@ def test_real_profile_cristina_is_green() -> None:
 def test_three_greens_needed() -> None:
     assert verdict(Signs(green=["a", "b", "c"]), RULES, True) is ScamLevel.GREEN
     assert verdict(Signs(green=["a", "b"]), RULES, True) is ScamLevel.YELLOW
+
+
+def test_hidden_friends_but_many_followers_is_green() -> None:
+    """Nicolae Ion: photo, 34K followers, friends hidden, lives in + from (05.12.2026)."""
+    signs = profile_signs(ProfileSignals(has_photo=True, followers=34000, intro_items=2), RULES)
+    assert signs.red == []
+    assert "Багато підписників (34000)" in signs.green
+    assert verdict(signs, RULES, profile_checked=True) is ScamLevel.GREEN
+    # A known friend count wins over followers.
+    few = profile_signs(ProfileSignals(friends=5, followers=34000), RULES)
+    assert not any("підписник" in s for s in few.green)

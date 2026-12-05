@@ -156,6 +156,9 @@ def profile_signs(profile: ProfileSignals, rules: ScamRules, now_year: int | Non
             signs.red.append(f"Мало друзів ({profile.friends})")
         elif profile.friends >= rules.good_friends:
             signs.green.append(f"Багато друзів ({profile.friends})")
+    elif profile.followers is not None and profile.followers >= rules.good_friends:
+        # Friends hidden: many followers says the same (a real, known person).
+        signs.green.append(f"Багато підписників ({profile.followers})")
 
     if profile.intro_items is not None and not profile.is_locked:
         if profile.intro_items == 0:

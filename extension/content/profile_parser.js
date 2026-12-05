@@ -66,21 +66,61 @@
     };
   }
 
-  /** The main profile picture: the first <image> inside an <svg> in the page header. */
-  function findAvatarHref(main) {
-    const labelled = main.querySelector('[aria-label*="profile picture" i] image, [aria-label*="фото профілю" i] image');
-    const image = labelled ?? main.querySelector("svg image");
-    return image?.getAttribute("xlink:href") ?? image?.getAttribute("href") ?? null;
+  // Top bar, chat sidebar, menus: never the profile (the bot's own avatar lives there).
+  const NOT_PROFILE = '[role="banner"], [role="navigation"], [role="complementary"], [role="dialog"]';
+  const MAX_CLIMB = 30;
+
+  /**
+   * The part of the page with the profile: the smallest block around the name (h1) that also
+   * holds the info section ("Personal details" / "Intro"), or at least the friend/follower count.
+   * `[role="main"]` alone is not enough: Facebook may put the header outside of it.
+   */
+  function profileRoot(doc = document) {
+    const heading = [...doc.querySelectorAll("h1")].find((h) => !h.closest(NOT_PROFILE) && h.innerText?.trim());
+    if (!heading) return doc.querySelector('[role="main"]') ?? doc.body;
+    let withCounts = null;
+    let el = heading;
+    for (let i = 0; i < MAX_CLIMB && el.parentElement && el !== doc.body; i += 1) {
+      el = el.parentElement;
+      const text = el.innerText ?? "";
+      if (INTRO_HEADING_RE.test(text)) return el;
+      if (!withCounts && (FRIENDS_RE.test(text) || FOLLOWERS_RE.test(text))) withCounts = el;
+    }
+    return withCounts ?? doc.querySelector('[role="main"]') ?? doc.body;
+  }
+
+  /** Displayed size of an <svg> picture: its layout box, else its width attribute. */
+  function pictureSize(image) {
+    const svg = image.closest("svg") ?? image;
+    const box = svg.getBoundingClientRect?.();
+    if (box && box.width > 0) return box.width;
+    return Number(svg.getAttribute?.("width")) || 0;
+  }
+
+  /**
+   * The main profile picture: the biggest round <svg><image> of the profile (about 170 px);
+   * authors' avatars in posts are 40 px, the bot's own avatar in the top bar is excluded.
+   */
+  function findAvatarHref(root) {
+    const ownImages = (selector) => [...root.querySelectorAll(selector)].filter((i) => !i.closest(NOT_PROFILE));
+    const labelled = ownImages('[aria-label*="profile picture" i] image, [aria-label*="фото профілю" i] image');
+    const images = labelled.length ? labelled : ownImages("svg image");
+    const biggest = images.reduce((best, image) => (!best || pictureSize(image) > pictureSize(best) ? image : best), null);
+    return biggest?.getAttribute("xlink:href") ?? biggest?.getAttribute("href") ?? null;
   }
 
   function parseProfile() {
-    const main = document.querySelector('[role="main"]') ?? document.body;
-    const avatarHref = findAvatarHref(main);
-    const signals = extractProfileSignals(main.innerText, avatarHref);
+    const root = profileRoot();
+    const avatarHref = findAvatarHref(root);
+    const signals = extractProfileSignals(root.innerText, avatarHref);
     // For the popup test only: the image asset type ("t39.30808-1" photo, "t1.30497-1" default).
     signals.avatar_kind = avatarHref ? (avatarHref.match(/\/v\/(t[\d.-]+)\//)?.[1] ?? "other") : "not found";
     return signals;
   }
 
-  globalThis.FLM = Object.assign(globalThis.FLM ?? {}, { extractProfileSignals, parseProfile });
+  globalThis.FLM = Object.assign(globalThis.FLM ?? {}, {
+    extractProfileSignals,
+    parseProfile,
+    profileInternals: { profileRoot, findAvatarHref }, // unit tests only
+  });
 })();

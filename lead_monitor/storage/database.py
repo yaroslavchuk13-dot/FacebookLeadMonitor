@@ -92,6 +92,11 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE posts ADD COLUMN posted_after TEXT;
     """,
+    # 7: the profile was read outside its header (bot's own avatar, no followers / details)
+    # — re-check cached authors.
+    """
+    DELETE FROM author_profiles;
+    """,
 ]
 
 # Columns returned for a lead (Telegram notifier, statistics).

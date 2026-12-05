@@ -85,3 +85,101 @@ test("Facebook's grey default avatar is not a real photo", () => {
     "https://scontent-lhr6-1.xx.fbcdn.net/v/t1.30497-1/453178253_471506465671661_2781666950760530985_n.png?stp=dst-png_s200x200&_nc_cat=1";
   assert.equal(extractProfileSignals("Тьома Крутой\nGroup posts", defaultAvatar).has_photo, false);
 });
+
+test("header with followers and 'Personal details' (real profile from 05.12.2026)", () => {
+  const text = [
+    "Nicolae Ion",
+    "34K followers • 1K following",
+    "Digital creator · Râmnicu Vâlcea",
+    "All", "About", "Reels", "Photos", "Friends", "More",
+    "Personal details",
+    "Lives in Râmnicu Vâlcea",
+    "From Râmnicu Vâlcea",
+    "Family",
+  ].join("\n");
+  const p = extractProfileSignals(text, PHOTO);
+  assert.equal(p.followers, 34000);
+  assert.equal(p.friends, null);
+  assert.equal(p.intro_items, 2);
+  assert.equal(p.has_photo, true);
+});
+
+// --- which part of the page is read: a tiny fake DOM ----------------------------------------
+
+class Node {
+  constructor(tag, { text = "", attrs = {}, role = null, width = 0 } = {}) {
+    Object.assign(this, { tag, ownText: text, attrs, role, width, children: [], parentElement: null });
+  }
+  add(...kids) {
+    for (const kid of kids) {
+      kid.parentElement = this;
+      this.children.push(kid);
+    }
+    return this;
+  }
+  get innerText() {
+    return [this.ownText, ...this.children.map((c) => c.innerText)].filter(Boolean).join("\n");
+  }
+  matches(selector) {
+    return selector.split(",").some((part) => {
+      const sel = part.trim();
+      const role = sel.match(/^\[role="(\w+)"\]$/);
+      if (role) return this.role === role[1];
+      if (sel === "svg image") return this.tag === "image" && Boolean(this.closest("svg"));
+      return sel === this.tag;
+    });
+  }
+  closest(selector) {
+    for (let el = this; el; el = el.parentElement) if (el.matches(selector)) return el;
+    return null;
+  }
+  querySelectorAll(selector) {
+    const found = [];
+    const walk = (el) => el.children.forEach((c) => { if (c.matches(selector)) found.push(c); walk(c); });
+    walk(this);
+    return found;
+  }
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+  getAttribute(name) {
+    return this.attrs[name] ?? null;
+  }
+  getBoundingClientRect() {
+    return { width: this.width };
+  }
+}
+
+const picture = (href, width) => new Node("svg", { width }).add(new Node("image", { attrs: { "xlink:href": href } }));
+const BOT_AVATAR = "https://scontent.xx.fbcdn.net/v/t1.30497-1/default.jpg";
+
+function profilePage() {
+  const body = new Node("body");
+  const header = new Node("div").add(
+    picture(PHOTO, 168),
+    new Node("h1", { text: "Nicolae Ion" }),
+    new Node("div", { text: "34K followers • 1K following" }),
+  );
+  const details = new Node("div").add(
+    new Node("div", { text: "Personal details" }),
+    new Node("div", { text: "Lives in Râmnicu Vâlcea" }),
+    new Node("div", { text: "From Râmnicu Vâlcea" }),
+  );
+  const posts = new Node("div").add(picture("https://scontent.xx.fbcdn.net/v/t39.30808-1/small.jpg", 40));
+  body.add(
+    new Node("div", { role: "banner" }).add(picture(BOT_AVATAR, 40)), // the bot's own avatar
+    new Node("div", { role: "main" }).add(new Node("div", { text: "Posts" })), // main without the profile
+    new Node("div").add(header, new Node("div").add(details, posts)),
+  );
+  return body;
+}
+
+test("the profile is read around its name, not from [role=main] or the top bar", () => {
+  const body = profilePage();
+  const { profileRoot, findAvatarHref } = globalThis.FLM.profileInternals;
+  const root = profileRoot({ body, querySelectorAll: (s) => body.querySelectorAll(s), querySelector: (s) => body.querySelector(s) });
+  const p = extractProfileSignals(root.innerText, findAvatarHref(root));
+  assert.equal(p.has_photo, true); // the 168 px picture, not the bot's grey avatar
+  assert.equal(p.followers, 34000);
+  assert.equal(p.intro_items, 2);
+});
