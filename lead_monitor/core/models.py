@@ -92,7 +92,8 @@ class ScamCheckResult(BaseModel):
 
 
 # "started" / "stopped": the user pressed Start / Stop in the extension (not problems).
-AlertKind = Literal["checkpoint", "login_required", "no_feed", "error", "started", "stopped"]
+# "debug": a note for the server log only, never sent to Telegram.
+AlertKind = Literal["checkpoint", "login_required", "no_feed", "error", "started", "stopped", "debug"]
 
 
 class ExtensionAlert(BaseModel):

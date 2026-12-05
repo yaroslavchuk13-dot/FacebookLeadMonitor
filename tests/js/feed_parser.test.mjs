@@ -53,7 +53,7 @@ const MESSAGE = '[data-ad-comet-preview="message"]';
 const REEL = 'a[href*="/reel/"]';
 const GROUP = "/groups/123/";
 
-globalThis.location = { pathname: GROUP };
+globalThis.location = { origin: "https://www.facebook.com", pathname: GROUP };
 globalThis.history = { back: () => { location.pathname = GROUP; } };
 globalThis.setTimeout = (fn) => { fn(); return 0; }; // no real waiting in tests
 
@@ -106,4 +106,21 @@ test("a click that still opens another page: back to the group, that post is not
   assert.equal(location.pathname, GROUP);
   assert.equal(await clickButtons([post], isSeeMoreButton), 0);
   assert.equal(isTruncated(post), false); // not read again and again
+});
+
+test("a click that opened another page is reported once: the button, the page, inside the text or not", async () => {
+  globalThis.FLM_LEFT_PAGE.splice(0);
+  globalThis.history.back = () => { location.pathname = GROUP; };
+  const button = new El([BUTTON], { text: " More ", onClick: () => { location.pathname = "/reel/7/"; } });
+  await clickButtons([new El().add(new El([MESSAGE]).add(button))], isSeeMoreButton);
+  assert.deepEqual(globalThis.FLM_LEFT_PAGE, [
+    { button: "More", page: `${location.origin}/reel/7/`, post: null, inText: true },
+  ]);
+});
+
+test("'More' under a video post's text is clicked like 'See more'", async () => {
+  const more = new El([BUTTON], { text: "More" });
+  const post = new El().add(new El([MESSAGE]).add(more), new El(["video"]));
+  assert.equal(isTruncated(post), true);
+  assert.equal(await clickButtons([post], isSeeMoreButton), 1);
 });

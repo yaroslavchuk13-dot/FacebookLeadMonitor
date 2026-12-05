@@ -221,6 +221,17 @@ def test_alerts_go_before_leads(service) -> None:
     assert "lead text 1" in bot.sent[1]["text"]
 
 
+def test_debug_notes_never_reach_the_chat(service) -> None:
+    svc, bot, _db = service
+
+    async def scenario() -> None:
+        await svc.notify_alert(ExtensionAlert(kind="debug", message='клік по кнопці "See more" відкрив /reel/1'))
+        await svc.deliver_once()
+
+    asyncio.run(scenario())
+    assert bot.sent == []
+
+
 def test_without_chat_id_nothing_is_sent_and_leads_wait(tmp_path: Path) -> None:
     db = Database(tmp_path / "monitor.db")
     bot = FakeBot()

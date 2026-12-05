@@ -83,6 +83,8 @@ class TelegramService:
         self._wake.set()
 
     async def notify_alert(self, alert: ExtensionAlert) -> None:
+        if alert.kind == "debug":
+            return  # a note for the server log only, never for the chat
         await self.queue_text(format_alert(alert))
 
     async def queue_text(self, text: str) -> None:

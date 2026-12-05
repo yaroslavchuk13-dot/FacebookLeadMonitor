@@ -130,6 +130,11 @@ def test_alert_accepted() -> None:
     assert alerts[0].kind == "checkpoint" and alerts[0].stopped is True
 
 
+def test_debug_note_accepted() -> None:
+    status, alerts = send_alert({"kind": "debug", "message": "клік відкрив /reel/1", "group_id": "1"})
+    assert status == 200 and alerts[0].kind == "debug"
+
+
 def test_alert_requires_token() -> None:
     status, alerts = send_alert({"kind": "error", "message": "x"}, headers={})
     assert status == 401 and alerts == []

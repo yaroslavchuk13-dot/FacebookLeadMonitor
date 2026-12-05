@@ -307,6 +307,7 @@ async function visitAndDeliver(settings, monitor, groupId) {
     groupId, monitor.tabId, deep ? DEEP_SCROLL_STEPS : NORMAL_SCROLL_STEPS, budget, known,
   );
 
+  await reportLeftPage(settings, groupId, visit.leftPage);
   monitor = await loadMonitor();
   if (!monitor.running) return; // stopped by the user while we were visiting
   const queue = (monitor.notifyQueue ?? []).filter((id) => id !== groupId);
@@ -431,7 +432,22 @@ async function visitGroup(groupId, tabId, scrollSteps = NORMAL_SCROLL_STEPS, tim
   const visit = await visitGroupOnce(groupId, tabId, scrollSteps, timeBudgetMs, knownUrls);
   if (!isHiccup(visit)) return visit;
   await sleep(timing.hiccupRetryMs);
-  return visitGroupOnce(groupId, visit.tabId ?? tabId, scrollSteps, timeBudgetMs, knownUrls);
+  const again = await visitGroupOnce(groupId, visit.tabId ?? tabId, scrollSteps, timeBudgetMs, knownUrls);
+  return { ...again, leftPage: [...(visit.leftPage ?? []), ...(again.leftPage ?? [])] };
+}
+
+/**
+ * A "See more" click that opened another page (e.g. a reel): written to the server log only
+ * ("debug" never goes to Telegram), to find which button does it.
+ */
+async function reportLeftPage(settings, groupId, leftPage = []) {
+  for (const click of leftPage) {
+    const where = click.inText ? "у тексті поста" : "поза текстом поста";
+    const message =
+      `клік по кнопці "${click.button}" (${where}) відкрив ${click.page}; ` +
+      `пост: ${click.post ?? "посилання не знайдено"}; бот повернувся в групу`;
+    await sendAlert(settings, { kind: "debug", message: message.slice(0, 500), group_id: groupId });
+  }
 }
 
 /** Failures that usually pass by themselves on the next opening of the page. */
@@ -447,18 +463,23 @@ async function visitGroupOnce(groupId, tabId, scrollSteps, timeBudgetMs, knownUr
     await navigateAndWait(tab.id, groupFeedUrl(groupId), FEED_READY_SELECTOR);
     await sleep(randomBetween(timing.renderWaitMinMs, timing.renderWaitMaxMs));
 
-    let result = await parseTab(tab.id, scrollSteps, timeBudgetMs, knownUrls);
+    const leftPage = []; // clicks that opened another page, from every read of this visit
+    const keep = (read) => {
+      leftPage.push(...(read?.leftPage ?? []));
+      return read;
+    };
+    let result = keep(await parseTab(tab.id, scrollSteps, timeBudgetMs, knownUrls));
     if (!result) {
       // the page reloaded or crashed while being read: one more try
       await sleep(timing.emptyFeedRetryMs);
-      result = await parseTab(tab.id, NORMAL_SCROLL_STEPS, null, knownUrls);
+      result = keep(await parseTab(tab.id, NORMAL_SCROLL_STEPS, null, knownUrls));
       if (!result) throw new Error("сторінку не вдалося прочитати (вкладка перезавантажилась)");
     }
     if (result.status === "ok" && result.posts.length === 0) {
       await sleep(timing.emptyFeedRetryMs); // feed may still be loading
-      result = (await parseTab(tab.id, NORMAL_SCROLL_STEPS, null, knownUrls)) ?? result;
+      result = keep(await parseTab(tab.id, NORMAL_SCROLL_STEPS, null, knownUrls)) ?? result;
     }
-    return { ...result, tabId: tab.id };
+    return { ...result, leftPage, tabId: tab.id };
   } catch (err) {
     return { status: "error", error: err.message, tabId: tab?.id ?? null };
   }

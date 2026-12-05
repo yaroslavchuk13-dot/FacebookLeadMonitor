@@ -71,16 +71,21 @@ test("text is cleaned", () => {
   assert.equal(cleanText("  Шукаю   сантехніка \n\n\n\n Київ  "), "Шукаю сантехніка\n\nКиїв");
   assert.equal(cleanText("Потрібен майстер… See more"), "Потрібен майстер");
   assert.equal(cleanText("Потрібен майстер... Детальніше"), "Потрібен майстер");
+  // Video posts end with "… More": removed only after "…", a normal "more" stays.
+  assert.equal(cleanText("Contact us\nPip… More"), "Contact us\nPip");
+  assert.equal(cleanText("Pip... More"), "Pip");
+  assert.equal(cleanText("We need 2 more"), "We need 2 more");
+  assert.equal(cleanText("Need firestoppers, pay more"), "Need firestoppers, pay more");
   assert.equal(cleanText("a b"), "a b");
   assert.equal(cleanText(null), "");
 });
 
 test("see more / see original buttons are recognized (en/uk/ru)", () => {
   const { isSeeMoreButton, isSeeOriginalButton } = globalThis.FLM.postLinks;
-  for (const label of ["See more", "Ещё", "Еще", " Детальніше ", "Показати більше", "see MORE"]) {
+  for (const label of ["See more", "Ещё", "Еще", " Детальніше ", "Показати більше", "see MORE", "More"]) {
     assert.equal(isSeeMoreButton(label), true, label);
   }
-  for (const label of ["See more comments", "Ещё 5 комментариев", "Нравится", "", null]) {
+  for (const label of ["See more comments", "More options", "Ещё 5 комментариев", "Нравится", "", null]) {
     assert.equal(isSeeMoreButton(label), false, String(label));
   }
   for (const label of ["Показать оригинал", "See original", "Показати оригінал"]) {

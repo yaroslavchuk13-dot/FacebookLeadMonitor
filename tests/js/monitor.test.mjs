@@ -648,6 +648,18 @@ test("a post cut by 'See more' is read again on the next visit (not passed as kn
   assert.deepEqual(fake.scriptArgs[1][2], [post(2).post_url]);
 });
 
+test("a click that opened another page goes to the server log ('debug'), not as a group failure", async () => {
+  fake.store.settings.groupIds = ["aaa"];
+  const click = { button: "See more", page: "https://www.facebook.com/reel/1/", post: null, inText: false };
+  fake.pageResult = { ...okPage(post(1)), leftPage: [click] };
+  await runTick();
+  const alerts = alertRequests().map((r) => r.body);
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].kind, "debug");
+  assert.equal(alerts[0].group_id, "aaa");
+  assert.match(alerts[0].message, /"See more" \(поза текстом поста\) відкрив https:\/\/www\.facebook\.com\/reel\/1\//);
+});
+
 test("posts are not remembered while the server is down (they are retried)", async () => {
   fake.store.settings.groupIds = ["aaa"];
   fake.serverUp = false;

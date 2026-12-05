@@ -260,6 +260,10 @@
   const BACK_WAIT_MS = 2000;
   // Posts where a click led away from the group: never clicked again during this visit.
   const leftPageOnClick = new WeakSet();
+  // What was clicked when the page changed. Kept on globalThis: this script is injected again
+  // for the second read of the same page, and the report must survive it.
+  const leftPageLog = (globalThis.FLM_LEFT_PAGE ??= []);
+  const MAX_LEFT_PAGE_LOG = 10;
 
   /** True for a button of the post's own text, not of a reel / video / attachment in it. */
   function isTextButton(button, post) {
@@ -290,6 +294,7 @@
    */
   async function clickButtons(posts, isTarget) {
     const groupPath = location.pathname;
+    const groupId = groupIdFromLocation();
     const targets = posts
       .flatMap((post) => textButtons(post, isTarget).map((button) => ({ post, button })))
       .slice(0, MAX_CLICKS_PER_PASS);
@@ -301,6 +306,14 @@
       await sleep(randomBetween(CLICK_PAUSE_MIN_MS, CLICK_PAUSE_MAX_MS));
       if (location.pathname !== groupPath) {
         leftPageOnClick.add(post);
+        if (leftPageLog.length < MAX_LEFT_PAGE_LOG) {
+          leftPageLog.push({
+            button: String(button.innerText ?? "").replace(/\s+/g, " ").trim(),
+            page: location.origin + location.pathname,
+            post: findPostUrl(post, groupId) ?? null,
+            inText: Boolean(button.closest(MESSAGE)),
+          });
+        }
         history.back();
         await sleep(BACK_WAIT_MS);
         if (location.pathname !== groupPath) break; // still away: the monitor reopens the group
@@ -321,6 +334,11 @@
     const stillCut = posts.filter(isTruncated);
     if (stillCut.length) seeMore += await clickButtons(stillCut, isSeeMoreButton);
     return { originals, seeMore };
+  }
+
+  /** Clicks that opened another page since the last report, for the server log. */
+  function drainLeftPageLog() {
+    return leftPageLog.splice(0);
   }
 
   /** True while the post's text still shows its "See more" button: the text read from it is cut. */
@@ -390,7 +408,7 @@
     if (!groupId) {
       // Facebook sent us somewhere else: report where, to find the reason.
       const pageUrl = location.origin + location.pathname;
-      return { status: "not_group", groupId: null, groupName: null, posts: [], pageUrl };
+      return { status: "not_group", groupId: null, groupName: null, posts: [], pageUrl, leftPage: drainLeftPageLog() };
     }
 
     const feed = document.querySelector(FEED);
@@ -421,6 +439,7 @@
       posts: [...state.found.values()],
       expanded: state.expanded,
       skippedKnown: state.skippedKnown,
+      leftPage: drainLeftPageLog(),
     };
   }
 
