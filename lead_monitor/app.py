@@ -60,14 +60,26 @@ async def supervise(name: str, task: Callable[[], Awaitable[None]]) -> None:
             await asyncio.sleep(delay)
 
 
-def _parse_chat_id(settings: Settings) -> int | None:
-    if not settings.telegram_chat_id:
+def _parse_chat_id(value: str | None, name: str = "TELEGRAM_CHAT_ID") -> int | None:
+    if not value:
         return None
     try:
-        return int(settings.telegram_chat_id)
+        return int(value)
     except ValueError:
-        log.error("TELEGRAM_CHAT_ID must be a number, got %r — Telegram disabled", settings.telegram_chat_id)
+        log.error("%s must be a number, got %r — this bot sends nothing", name, value)
         return None
+
+
+def _admin_token(settings: Settings) -> str | None:
+    """The admin bot token, if set and different from the customer's bot."""
+    if settings.admin_bot_token is None:
+        return None
+    token = settings.admin_bot_token.get_secret_value()
+    customer = settings.telegram_bot_token.get_secret_value() if settings.telegram_bot_token else None
+    if token == customer:
+        log.error("ADMIN_BOT_TOKEN is the customer's bot — create a separate bot in @BotFather. Ignored.")
+        return None
+    return token
 
 
 async def run(settings: Settings) -> None:
@@ -82,14 +94,25 @@ async def run(settings: Settings) -> None:
     log.info("Database: %s | %s", settings.database_path, database.stats())
 
     telegram = None
-    bot = None
+    admin = None
+    bots = []
     if settings.telegram_bot_token is not None:
         from lead_monitor.notifications.telegram import TelegramService, create_bot
 
-        bot = create_bot(settings.telegram_bot_token.get_secret_value())
-        telegram = TelegramService(bot, _parse_chat_id(settings), database, state, keywords)
+        bots.append(create_bot(settings.telegram_bot_token.get_secret_value()))
+        telegram = TelegramService(bots[-1], _parse_chat_id(settings.telegram_chat_id), database, state, keywords)
     else:
         log.warning("TELEGRAM_BOT_TOKEN is not set — leads are only saved and logged")
+    admin_token = _admin_token(settings)
+    if admin_token is not None:
+        from lead_monitor.notifications.telegram import TelegramService, create_bot
+
+        bots.append(create_bot(admin_token))
+        admin_chat = _parse_chat_id(settings.admin_chat_id, "ADMIN_CHAT_ID")
+        admin = TelegramService(bots[-1], admin_chat, database, state, keywords, role="admin")
+        log.info("Admin bot: errors and technical messages go there, the customer's chat gets leads only")
+    # Errors, "extension is silent", start / stop: to the admin bot, else to the customer's chat.
+    alerts = admin or telegram
 
     scam_rules = ScamRules.load(BASE_DIR / "config" / "scam_rules.toml")
     scam = ScamChecker(database, scam_rules, [telegram.notify_verdict] if telegram else [])
@@ -111,8 +134,8 @@ async def run(settings: Settings) -> None:
             state.silence_reported = False
         elif alert.stopped:
             state.extension_running = False
-        if telegram:
-            await telegram.notify_alert(alert)
+        if alerts:
+            await alerts.notify_alert(alert)
 
     app = create_app(
         settings.extension_token.get_secret_value(),
@@ -127,18 +150,22 @@ async def run(settings: Settings) -> None:
     log.info("Extension server listening on http://%s:%d", HOST, settings.extension_port)
 
     tasks = [supervise("Scam check expiry", scam.run_expiry)]
-    if telegram:
+    for service in (telegram, admin):
+        if service is None:
+            continue
+        name = "Telegram" if service is telegram else "Admin bot"
         tasks += [
-            supervise("Telegram polling", telegram.run_polling),
-            supervise("Telegram delivery", telegram.run_delivery),
-            supervise("Silence watch", telegram.run_silence_watch),
+            supervise(f"{name} polling", service.run_polling),
+            supervise(f"{name} delivery", service.run_delivery),
         ]
-        log.info("Telegram bot started")
+        log.info("%s started", name)
+    if alerts:
+        tasks.append(supervise("Silence watch", alerts.run_silence_watch))
     try:
         await asyncio.gather(*tasks)  # runs until Ctrl+C
     finally:
         await runner.cleanup()
-        if bot is not None:
+        for bot in bots:
             await bot.session.close()
         database.close()
         log.info("Stopped")

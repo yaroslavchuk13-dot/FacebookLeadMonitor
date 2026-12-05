@@ -235,6 +235,25 @@ def test_debug_notes_never_reach_the_chat(service) -> None:
     assert bot.sent == []
 
 
+def test_admin_bot_gets_alerts_but_never_leads(tmp_path: Path) -> None:
+    db = Database(tmp_path / "monitor.db")
+    bot = FakeBot()
+    admin = TelegramService(
+        bot, 222, db, MonitorState(), KeywordFile(tmp_path / "kw.txt"), send_interval=0, role="admin",
+    )
+    add_lead(db, 1)
+
+    async def scenario() -> None:
+        await admin.notify_alert(ExtensionAlert(kind="no_feed", message="не видно стрічки постів"))
+        await admin.deliver_once()
+
+    asyncio.run(scenario())
+    assert [m["chat_id"] for m in bot.sent] == [222]
+    assert "не видно стрічки" in bot.sent[0]["text"]
+    assert len(db.pending_leads()) == 1  # left for the customer's bot
+    db.close()
+
+
 def test_without_chat_id_nothing_is_sent_and_leads_wait(tmp_path: Path) -> None:
     db = Database(tmp_path / "monitor.db")
     bot = FakeBot()

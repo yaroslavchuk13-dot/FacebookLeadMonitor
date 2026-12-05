@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     # Telegram
     telegram_bot_token: SecretStr | None = None
     telegram_chat_id: str | None = None
+    # Optional second bot, for you only: errors and technical messages go there instead of
+    # the customer's chat, and it answers /status /pause /resume too.
+    admin_bot_token: SecretStr | None = None
+    admin_chat_id: str | None = None
 
     # AI
     ai_provider: Literal["none", "ollama", "openai"] = "none"
@@ -59,6 +63,8 @@ class Settings(BaseSettings):
     @field_validator(
         "telegram_bot_token",
         "telegram_chat_id",
+        "admin_bot_token",
+        "admin_chat_id",
         "openai_api_key",
         "extension_token",
         "night_pause_start_hour",

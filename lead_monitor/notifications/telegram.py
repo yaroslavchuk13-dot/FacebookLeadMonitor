@@ -1,4 +1,9 @@
-"""Telegram bot: delivers leads and alerts, answers /status /pause /resume.
+"""Telegram bots: deliver leads and alerts, answer /status /pause /resume.
+
+Two roles, each a TelegramService with its own bot token and chat:
+- the customer's bot ("leads"): new leads; also alerts when there is no admin bot;
+- the admin (tech support) bot ("admin"): errors, "extension is silent", start / stop.
+Both answer /status /pause /resume; the pause is shared (one MonitorState).
 
 Leads are delivered from the database (posts with notified_at IS NULL), so nothing is lost
 when Telegram is unreachable, and messages are spaced to respect Telegram rate limits.
@@ -23,6 +28,7 @@ from lead_monitor.notifications.formatting import (
     HELP_TEXT,
     format_alert,
     format_lead,
+    ADMIN_HELP_TEXT,
     format_status,
     lead_button_text,
 )
@@ -59,7 +65,9 @@ class TelegramService:
         state: MonitorState,
         keywords: KeywordFile,
         send_interval: float = SEND_INTERVAL_SECONDS,
+        role: str = "leads",  # "leads" (customer's bot) or "admin" (tech support bot)
     ) -> None:
+        self.role = role
         self.bot = bot
         self.chat_id = chat_id
         self.database = database
@@ -106,6 +114,9 @@ class TelegramService:
                 self.last_round_failed = True
                 return sent
             sent += 1
+
+        if self.role != "leads":
+            return sent  # the admin bot gets no leads
 
         leads = await asyncio.to_thread(self.database.pending_leads)
         for lead in leads:
@@ -200,9 +211,13 @@ class TelegramService:
                 return None
         return None
 
+    @property
+    def chat_id_setting(self) -> str:
+        return "ADMIN_CHAT_ID" if self.role == "admin" else "TELEGRAM_CHAT_ID"
+
     async def run_delivery(self) -> None:
         if self.chat_id is None:
-            log.warning("TELEGRAM_CHAT_ID is not set — leads are saved but not sent. Send /start to the bot.")
+            log.warning("%s is not set — nothing is sent by this bot. Send /start to it.", self.chat_id_setting)
         while True:
             self._wake.clear()
             await self.deliver_once()
@@ -244,11 +259,12 @@ class TelegramService:
     def _authorized(self, message: Message) -> bool:
         if self.chat_id is not None and message.chat.id == self.chat_id:
             return True
-        log.warning("Ignored a message from unknown chat %s", message.chat.id)
+        log.warning("Ignored a message from unknown chat %s (%s bot)", message.chat.id, self.role)
         return False
 
     def router(self) -> Router:
-        router = Router(name="lead_monitor")
+        router = Router(name=f"lead_monitor_{self.role}")
+        help_text = ADMIN_HELP_TEXT if self.role == "admin" else HELP_TEXT
 
         @router.message(CommandStart())
         @router.message(Command("help"))
@@ -256,11 +272,11 @@ class TelegramService:
             if self.chat_id is None:
                 await message.answer(
                     f"Ваш chat ID: <code>{message.chat.id}</code>\n"
-                    "Впишіть його в .env як TELEGRAM_CHAT_ID і перезапустіть програму."
+                    f"Впишіть його в .env як {self.chat_id_setting} і перезапустіть програму."
                 )
                 return
             if self._authorized(message):
-                await message.answer(HELP_TEXT)
+                await message.answer(help_text)
 
         @router.message(Command("status"))
         async def on_status(message: Message) -> None:
@@ -277,7 +293,7 @@ class TelegramService:
             if not self._authorized(message):
                 return
             self.state.paused = True
-            log.info("Monitoring paused from Telegram")
+            log.info("Monitoring paused from Telegram (%s bot)", self.role)
             await message.answer("⏸ Пауза. Розширення перестане відкривати групи (до 1 хв). /resume — продовжити.")
 
         @router.message(Command("resume"))
@@ -285,7 +301,7 @@ class TelegramService:
             if not self._authorized(message):
                 return
             self.state.paused = False
-            log.info("Monitoring resumed from Telegram")
+            log.info("Monitoring resumed from Telegram (%s bot)", self.role)
             await message.answer("▶️ Продовжую моніторинг.")
 
         return router

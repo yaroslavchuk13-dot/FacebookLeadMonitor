@@ -2,7 +2,8 @@
 
 from types import SimpleNamespace
 
-from lead_monitor.app import MAX_RESTART_DELAY_SECONDS, RESTART_DELAY_SECONDS, restart_delay
+from lead_monitor.app import MAX_RESTART_DELAY_SECONDS, RESTART_DELAY_SECONDS, _admin_token, restart_delay
+from lead_monitor.core.config import Settings
 
 
 def test_backoff_grows_and_is_capped() -> None:
@@ -20,3 +21,13 @@ def test_telegram_retry_after_is_respected() -> None:
     assert restart_delay(1, flood) >= 605
     small = SimpleNamespace(retry_after=10)
     assert restart_delay(1, small) == RESTART_DELAY_SECONDS
+
+
+def test_admin_bot_is_used_only_when_it_is_a_separate_bot() -> None:
+    def settings(**kwargs: object) -> Settings:
+        return Settings(_env_file=None, telegram_bot_token="111:customer", **kwargs)
+
+    assert _admin_token(settings()) is None
+    assert _admin_token(settings(admin_bot_token="")) is None
+    assert _admin_token(settings(admin_bot_token="222:admin")) == "222:admin"
+    assert _admin_token(settings(admin_bot_token="111:customer")) is None  # the same bot: refused
