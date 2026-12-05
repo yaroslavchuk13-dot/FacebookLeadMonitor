@@ -14,6 +14,7 @@ export const DEFAULT_MONITOR = {
   groupRetryAt: {}, // groupId -> ms: a failed group is not retried before this time
   groupAliases: {}, // numeric group id -> group id from the settings (when saved by name)
   knownPosts: {}, // groupId -> post links already sent (the parser skips them)
+  lastProfileCheckAt: null, // ms: profile checks go before overdue groups at most once a minute
   notifyQueue: [], // groups with a new post seen in Facebook notifications, visited first
   seenNotifications: [], // keys of notifications already handled
   lastNotificationsCheck: null, // ms

@@ -14,6 +14,8 @@ import {
   pickBackupGroup,
   pickNextGroup,
   postedAfter,
+  PROFILE_CHECK_GAP_MS,
+  profileCheckAllowed,
   rememberPosts,
   queueFromNotifications,
   SEEN_NOTIFICATIONS_LIMIT,
@@ -61,6 +63,7 @@ export const timing = {
   maxQueuePerTick: 3, // groups with new posts visited in one step (keeps the step short)
   queueGapMinMs: 3000, // short pause between those visits
   queueGapMaxMs: 6000,
+  profileCheckGapMs: PROFILE_CHECK_GAP_MS, // a profile check goes before overdue groups this rarely
 };
 const STOP_STATES = new Set(["checkpoint", "login_required"]);
 
@@ -173,9 +176,11 @@ export async function resumeIfRunning() {
 
 /**
  * One step of the continuous loop. Priorities:
- *   1. a group not checked for GROUP_TARGET_MS (2.5 min) — the oldest first (never visited first)
- *   2. author profile for the scam check (only when all groups are fresh)
- *   3. otherwise the group checked longest ago — the loop never idles
+ *   1. author profile for the scam check — at most one per PROFILE_CHECK_GAP_MS (1 min), so with
+ *      many groups (always some overdue) the check is still done within minutes, not expired
+ *   2. a group not checked for GROUP_TARGET_MS (2.5 min) — the oldest first (never visited first)
+ *   3. author profile again, without the 1-minute limit, when all groups are fresh
+ *   4. otherwise the group checked longest ago — the loop never idles
  * Facebook notifications are used only if enabled (NOTIFICATIONS_INTERVAL_MS), off by default.
  * Returns the pause before the next step in ms, or undefined for the normal short pause.
  */
@@ -202,6 +207,10 @@ async function tick() {
   }
   if ((monitor.notifyQueue ?? []).some((id) => settings.groupIds.includes(id))) {
     await drainQueue(settings);
+    return undefined;
+  }
+  if (control.profileCheck && profileCheckAllowed(monitor.lastProfileCheckAt, now, timing.profileCheckGapMs)) {
+    await checkProfile(settings, monitor, control.profileCheck);
     return undefined;
   }
   const pick = (targetMs) => pickBackupGroup(
@@ -355,7 +364,11 @@ async function visitAndDeliver(settings, monitor, groupId) {
 
 /** Opens the author's profile, sends numbers/flags to the server (scam check). */
 async function checkProfile(settings, monitor, check) {
-  await updateMonitor({ currentVisit: { groupId: "профіль автора", startedAt: Date.now() }, nextRunAt: null });
+  await updateMonitor({
+    currentVisit: { groupId: "профіль автора", startedAt: Date.now() },
+    nextRunAt: null,
+    lastProfileCheckAt: Date.now(),
+  });
   const visit = await visitProfile(check.profile_url, monitor.tabId);
 
   if (!(await loadMonitor()).running) return; // stopped by the user meanwhile

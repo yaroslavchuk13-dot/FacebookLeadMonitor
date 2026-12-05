@@ -205,6 +205,55 @@ def test_one_post_in_four_shapes_is_sent_once(db: Database) -> None:
     assert sent == [True, False, False, False]
 
 
+# --- a post cut by "See more", read again with its full text ------------------------------------
+
+CUT = "Fire stoppers wanted, start Monday…"
+FULL = "Fire stoppers wanted, start Monday\nSite in Canary Wharf, £220 a day, CSCS needed"
+
+
+def test_cut_post_becomes_a_lead_when_its_full_text_arrives(db: Database) -> None:
+    db.add_post(make_post(1, text=CUT, text_truncated=True), NOT_LEAD)  # keywords were further down
+    stored = db.add_post(make_post(1, text=FULL), LEAD)
+    assert stored is not None and stored.is_update and stored.is_lead
+    assert db.stats() == {"total": 1, "leads": 1, "duplicates": 0, "groups": 1}
+    lead = db.get_lead(stored.id)
+    assert lead["text"] == FULL and lead["matched_keywords"] == ["plumber"]
+
+
+def test_full_text_keeps_the_time_bound_of_the_first_read(db: Database) -> None:
+    after = datetime(2026, 12, 1, 17, 45, tzinfo=UTC)
+    first = db.add_post(make_post(1, text=CUT, posted_after=after), NOT_LEAD)
+    later = datetime(2026, 12, 1, 17, 50, tzinfo=UTC)  # the re-read has a later bound: not true
+    db.add_post(make_post(1, text=FULL, posted_after=later), LEAD)
+    assert db.get_lead(first.id)["posted_after"] == after.isoformat()
+
+
+def test_a_lead_is_never_sent_again_when_more_text_arrives(db: Database) -> None:
+    db.add_post(make_post(1, text=CUT), LEAD)  # the cut text already matched: sent
+    assert db.add_post(make_post(1, text=FULL), LEAD) is None
+
+
+def test_same_or_shorter_text_of_a_known_post_is_ignored(db: Database) -> None:
+    db.add_post(make_post(1, text=FULL), NOT_LEAD)
+    assert db.add_post(make_post(1, text=FULL), LEAD) is None
+    assert db.add_post(make_post(1, text=CUT), LEAD) is None
+
+
+def test_full_text_that_still_is_not_a_lead_is_saved_quietly(db: Database) -> None:
+    db.add_post(make_post(1, text=CUT), NOT_LEAD)
+    stored = db.add_post(make_post(1, text=FULL), NOT_LEAD)
+    assert stored is not None and stored.is_update and not stored.is_lead
+    assert db.get_lead(stored.id)["text"] == FULL
+    assert db.stats()["leads"] == 0
+
+
+def test_full_text_of_a_job_sent_recently_is_not_sent_again(db: Database) -> None:
+    db.add_post(make_post(1, text=FULL), LEAD)  # the same job, posted in another group
+    db.add_post(make_post(2, group_id="g2", post_url="https://www.facebook.com/groups/g2/posts/2/", text=CUT), NOT_LEAD)
+    again = db.add_post(make_post(2, group_id="g2", post_url="https://www.facebook.com/groups/g2/posts/2/", text=FULL), LEAD)
+    assert again is not None and again.is_update and again.is_duplicate and not again.is_lead
+
+
 def test_posted_after_is_kept_for_the_message(db: Database) -> None:
     after = datetime(2026, 12, 1, 17, 45, tzinfo=UTC)
     db.add_post(make_post(posted_after=after), LEAD)

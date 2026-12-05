@@ -71,11 +71,17 @@ class PostProcessor:
 
         leads = [p for p in new_posts if p.is_lead]
         if new_posts:
+            updated = [p for p in new_posts if p.is_update]
             log.info(
-                "Saved %d new posts (%d leads, %d duplicates, %d too old, %d pay too low), %d already known",
-                len(new_posts), len(leads), sum(p.is_duplicate for p in new_posts), too_old, low_pay,
+                "Saved %d new posts (%d leads, %d duplicates, %d too old, %d pay too low), "
+                "%d re-read with the full text (%d became leads), %d already known",
+                len(new_posts) - len(updated), len(leads), sum(p.is_duplicate for p in new_posts),
+                too_old, low_pay, len(updated), sum(p.is_lead for p in updated),
                 len(posts) - len(new_posts),
             )
+        cut = sum(p.text_truncated for p in posts)
+        if cut:
+            log.debug("%d post(s) still cut by \"See more\" — they will be read again on the next visit", cut)
         for lead in leads:
             for handler in self.lead_handlers:
                 try:

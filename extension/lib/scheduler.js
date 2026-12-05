@@ -14,6 +14,16 @@ export const NOTIFICATIONS_INTERVAL_MS = Number.POSITIVE_INFINITY;
 export const BACKUP_VISIT_MS = 60 * 60 * 1000;
 export const SEEN_NOTIFICATIONS_LIMIT = 500;
 
+// Author profile (scam check): done even while groups are overdue, but at most once this often.
+// Waiting for a moment when every group is fresh never comes with many groups: the check
+// expired after an hour and every lead got "profile not checked".
+export const PROFILE_CHECK_GAP_MS = 60 * 1000;
+
+/** True if a profile check may go before the overdue groups now. */
+export function profileCheckAllowed(lastCheckAt, now = Date.now(), gapMs = PROFILE_CHECK_GAP_MS) {
+  return !Number.isFinite(lastCheckAt) || now - lastCheckAt >= gapMs;
+}
+
 /**
  * The group for the backup round: never visited first (in list order), otherwise the one
  * visited longest ago if that was BACKUP_VISIT_MS or more ago; null if all are fresh.
@@ -94,7 +104,8 @@ export const KNOWN_POSTS_PER_GROUP = 150;
 export function rememberPosts(known, posts, limit = KNOWN_POSTS_PER_GROUP) {
   const list = (known ?? []).filter((url) => !(posts ?? []).some((p) => p.post_url === url));
   for (const post of posts ?? []) {
-    if (post.link_found !== false) list.push(post.post_url); // fallback links are not stable keys
+    // Fallback links are not stable keys. A text cut by "See more" must be read again next time.
+    if (post.link_found !== false && !post.text_truncated) list.push(post.post_url);
   }
   return list.slice(-limit);
 }

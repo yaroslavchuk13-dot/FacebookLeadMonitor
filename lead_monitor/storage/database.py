@@ -1,7 +1,9 @@
 """SQLite database with posts. Synchronous API; call it via asyncio.to_thread from async code.
 
 Duplicates:
-  * the same post_url is stored only once (add_post returns None for it);
+  * the same post_url is stored only once (add_post returns None for it). Exception: a post that
+    is not a lead and comes again with a longer text (the first read was cut by "See more") is
+    checked again with the full text and may become a lead;
   * the same author + same text seen before (e.g. cross-posted to several groups)
     is stored with is_duplicate=1; it is not a lead again only if that text was already
     sent as a lead in the last REPEAT_LEAD_DAYS days.
@@ -107,6 +109,16 @@ class StoredPost:
     is_duplicate: bool
     is_lead: bool
     matched_keywords: list[str]
+    is_update: bool = False  # a saved post read again with its full text (it was cut by "See more")
+
+
+def _letters(text: str) -> int:
+    return len(re.sub(r"\s+", "", text))
+
+
+def has_more_text(new: str, old: str) -> bool:
+    """True if `new` holds more of the post than `old`: the old read was cut by "See more"."""
+    return _letters(new) > _letters(old)
 
 
 def content_hash(post: FacebookPost) -> str:
@@ -166,17 +178,23 @@ class Database:
     # --- writing ----------------------------------------------------------------------
 
     def add_post(self, post: FacebookPost, match: KeywordMatch) -> StoredPost | None:
-        """Saves a new post. Returns None if this post_url was already saved."""
+        """Saves a new post. Returns None if this post_url was already saved.
+
+        A saved post that is not a lead and now comes with a longer text (the first read was cut
+        by "See more", so the keywords further down were not seen) is updated and checked again:
+        then the result has is_update=True and may be a lead.
+        """
         digest = content_hash(post)
         with self._lock, self._conn:
             seen = self._conn.execute(
-                "SELECT 1 FROM posts WHERE post_url = ?", (post.post_url,)
+                "SELECT id, text, is_lead, saved_at FROM posts WHERE post_url = ?", (post.post_url,)
             ).fetchone()
-            if seen:
+            if seen and (seen["is_lead"] or not has_more_text(post.text, seen["text"])):
                 return None
             is_duplicate = (
                 self._conn.execute(
-                    "SELECT 1 FROM posts WHERE content_hash = ? LIMIT 1", (digest,)
+                    "SELECT 1 FROM posts WHERE content_hash = ? AND id != ? LIMIT 1",
+                    (digest, seen["id"] if seen else -1),
                 ).fetchone()
                 is not None
             )
@@ -192,36 +210,61 @@ class Database:
                 )
             )
             is_lead = match.is_lead and not sent_recently
-            cursor = self._conn.execute(
-                """
-                INSERT INTO posts (post_url, group_id, group_name, author_name, author_profile_url,
-                                   text, content_hash, posted_at, collected_at, saved_at,
-                                   is_duplicate, is_lead, matched_keywords, posted_after)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    post.post_url,
-                    post.group_id,
-                    post.group_name,
-                    post.author_name,
-                    post.author_profile_url,
-                    post.text,
-                    digest,
-                    post.posted_at.isoformat() if post.posted_at else None,
-                    post.collected_at.isoformat(),
-                    _now(),
-                    int(is_duplicate),
-                    int(is_lead),
-                    json.dumps(match.matched, ensure_ascii=False),
-                    post.posted_after.isoformat() if post.posted_after else None,
-                ),
-            )
+            if seen:
+                # Full text of a post that was cut: keep its first-seen data (posted_after is the
+                # check before it appeared), take the new text and verdict. A lead found only now
+                # counts as found now (saved_at), so it is sent and the message shows the real time.
+                post_id = seen["id"]
+                self._conn.execute(
+                    """
+                    UPDATE posts SET text = ?, content_hash = ?, posted_at = COALESCE(?, posted_at),
+                                     saved_at = ?, is_duplicate = ?, is_lead = ?, matched_keywords = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        post.text,
+                        digest,
+                        post.posted_at.isoformat() if post.posted_at else None,
+                        _now() if is_lead else seen["saved_at"],
+                        int(is_duplicate),
+                        int(is_lead),
+                        json.dumps(match.matched, ensure_ascii=False),
+                        post_id,
+                    ),
+                )
+            else:
+                cursor = self._conn.execute(
+                    """
+                    INSERT INTO posts (post_url, group_id, group_name, author_name, author_profile_url,
+                                       text, content_hash, posted_at, collected_at, saved_at,
+                                       is_duplicate, is_lead, matched_keywords, posted_after)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        post.post_url,
+                        post.group_id,
+                        post.group_name,
+                        post.author_name,
+                        post.author_profile_url,
+                        post.text,
+                        digest,
+                        post.posted_at.isoformat() if post.posted_at else None,
+                        post.collected_at.isoformat(),
+                        _now(),
+                        int(is_duplicate),
+                        int(is_lead),
+                        json.dumps(match.matched, ensure_ascii=False),
+                        post.posted_after.isoformat() if post.posted_after else None,
+                    ),
+                )
+                post_id = cursor.lastrowid
         return StoredPost(
-            id=cursor.lastrowid,
+            id=post_id,
             post=post,
             is_duplicate=is_duplicate,
             is_lead=is_lead,
             matched_keywords=list(match.matched),
+            is_update=seen is not None,
         )
 
     # --- reading ----------------------------------------------------------------------

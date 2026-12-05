@@ -59,6 +59,22 @@ def test_cross_post_does_not_notify_twice(setup) -> None:
     assert len(leads) == 1
 
 
+def test_post_cut_by_see_more_is_a_lead_once_its_full_text_arrives(setup) -> None:
+    processor, leads, _ = setup
+    cut = make_post(1, "Urgent! Starting Monday, long job…").model_copy(update={"text_truncated": True})
+    full = make_post(1, "Urgent! Starting Monday, long job\nNeed a plumber in Croydon")
+
+    assert len(asyncio.run(processor.handle_posts([cut]))) == 1
+    assert leads == []  # "plumber" was hidden behind "See more"
+
+    updated = asyncio.run(processor.handle_posts([full]))
+    assert [p.is_update for p in updated] == [True]
+    assert [lead.id for lead in leads] == [updated[0].id]  # same row, now a lead
+
+    assert asyncio.run(processor.handle_posts([full])) == []  # next visit: nothing new
+    assert len(leads) == 1
+
+
 def test_failing_handler_does_not_break_others(tmp_path: Path) -> None:
     db = Database(tmp_path / "monitor.db")
     calls: list[int] = []

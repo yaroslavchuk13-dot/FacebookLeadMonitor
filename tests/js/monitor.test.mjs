@@ -181,13 +181,34 @@ test("continuous round: groups one after another, the same tab is reused", async
   assert.equal(fake.tabs.size, 1);
 });
 
-test("a group not checked for 2.5 min goes before a profile check", async () => {
+test("right after a profile check, an overdue group goes before the next one", async () => {
   const now = Date.now();
   fake.store.monitor.groupLastVisit = { aaa: now - 10_000, bbb: now - 200_000 };
+  fake.store.monitor.lastProfileCheckAt = now - 20_000; // one was done 20 s ago
   fake.profileCheck = { id: 3, profile_url: "https://www.facebook.com/profile.php?id=42" };
   fake.pageResult = okPage(post(1));
   await runTick();
   assert.equal(new URL(fake.navigations[0]).pathname, "/groups/bbb/");
+});
+
+test("many groups, always some overdue: a profile check is not starved (once a minute)", async () => {
+  const now = Date.now();
+  fake.store.settings.groupIds = ["g1", "g2", "g3", "g4", "g5", "g6", "g7", "g8", "g9", "g10", "g11", "g12"];
+  fake.store.monitor.groupLastVisit = Object.fromEntries(
+    fake.store.settings.groupIds.map((id) => [id, now - 200_000]), // every group is overdue
+  );
+  fake.profileCheck = { id: 4, profile_url: "https://www.facebook.com/profile.php?id=42" };
+  fake.pageResult = { status: "ok", profile: { status: "ok", friends: 300 } };
+  await runTick();
+  assert.deepEqual(fake.navigations, ["https://www.facebook.com/profile.php?id=42"]);
+  assert.equal(fake.requests.find((r) => r.path === "/api/profile_result").body.check_id, 4);
+  assert.ok(monitor().lastProfileCheckAt >= now);
+
+  // The next check waits a minute: the overdue groups go first meanwhile.
+  fake.profileCheck = { id: 5, profile_url: "https://www.facebook.com/profile.php?id=43" };
+  fake.pageResult = okPage();
+  await runTick();
+  assert.equal(new URL(fake.navigations[1]).pathname, "/groups/g1/");
 });
 
 test("a closed monitor tab is reopened", async () => {
@@ -615,6 +636,16 @@ test("posts sent once are passed to the parser as known next time", async () => 
   fake.store.monitor.groupLastVisit.aaa = Date.now() - 200_000;
   await runTick();
   assert.deepEqual(fake.scriptArgs[1][2], [post(1).post_url, post(2).post_url]);
+});
+
+test("a post cut by 'See more' is read again on the next visit (not passed as known)", async () => {
+  fake.store.settings.groupIds = ["aaa"];
+  fake.pageResult = okPage({ ...post(1), text_truncated: true }, post(2));
+  await runTick();
+  assert.equal(postRequests()[0].body.posts[0].text_truncated, true); // the server sees it too
+  fake.store.monitor.groupLastVisit.aaa = Date.now() - 200_000;
+  await runTick();
+  assert.deepEqual(fake.scriptArgs[1][2], [post(2).post_url]);
 });
 
 test("posts are not remembered while the server is down (they are retried)", async () => {

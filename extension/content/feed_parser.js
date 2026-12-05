@@ -277,8 +277,16 @@
    */
   async function expandPosts(posts) {
     const originals = await clickButtons(posts, isSeeOriginalButton);
-    const seeMore = await clickButtons(posts, isSeeMoreButton);
+    let seeMore = await clickButtons(posts, isSeeMoreButton);
+    // A "See more" that did not open (Facebook was still rendering the post): one more try.
+    const stillCut = posts.filter(isTruncated);
+    if (stillCut.length) seeMore += await clickButtons(stillCut, isSeeMoreButton);
     return { originals, seeMore };
+  }
+
+  /** True while the post still shows its "See more" button: the text read from it is cut. */
+  function isTruncated(post) {
+    return own(post, '[role="button"]').some((button) => isSeeMoreButton(button.innerText));
   }
 
   /**
@@ -320,6 +328,9 @@
         group_name: groupName(),
         post_url: postUrl,
         link_found: Boolean(realUrl), // for the popup only; the server ignores it
+        // "See more" did not open: the post is read again on the next visit, and the server
+        // checks it once more when the full text arrives.
+        text_truncated: isTruncated(root),
         posted_text: await findPostedText(root, groupId),
         author_name: author.name,
         author_profile_url: author.url,

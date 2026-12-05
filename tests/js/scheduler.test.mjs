@@ -10,6 +10,8 @@ import {
   pickBackupGroup,
   pickNextGroup,
   postedAfter,
+  PROFILE_CHECK_GAP_MS,
+  profileCheckAllowed,
   rememberPosts,
   queueFromNotifications,
   nextGroupIndex,
@@ -122,6 +124,20 @@ test("remembered post links: no duplicates, newest last, capped, fallback links 
   assert.deepEqual(rememberPosts(["u1", "u2"], [p(1)]), ["u2", "u1"]);
   assert.deepEqual(rememberPosts(["u1", "u2"], [p(3)], 2), ["u2", "u3"]);
   assert.deepEqual(rememberPosts([], [p(4, false)]), []);
+});
+
+test("a post cut by 'See more' is not remembered: the next visit reads it again", () => {
+  const cut = { post_url: "u1", link_found: true, text_truncated: true };
+  assert.deepEqual(rememberPosts([], [cut, { post_url: "u2", link_found: true }]), ["u2"]);
+  assert.deepEqual(rememberPosts(["u1"], [cut]), []); // remembered before, cut now: read again
+});
+
+test("profile check before overdue groups: at most once a minute", () => {
+  const now = Date.UTC(2026, 11, 5, 12, 0);
+  assert.equal(profileCheckAllowed(undefined, now), true); // never done
+  assert.equal(profileCheckAllowed(null, now), true);
+  assert.equal(profileCheckAllowed(now - 30_000, now), false);
+  assert.equal(profileCheckAllowed(now - PROFILE_CHECK_GAP_MS, now), true);
 });
 
 test("posted_after: the previous regular check of the group, when Facebook hides the time", () => {
