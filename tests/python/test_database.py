@@ -228,6 +228,16 @@ def test_full_text_keeps_the_time_bound_of_the_first_read(db: Database) -> None:
     assert db.get_lead(first.id)["posted_after"] == after.isoformat()
 
 
+def test_full_text_keeps_the_publication_time_of_the_first_read(db: Database) -> None:
+    # real case (10.12.2026): read at 12:31 as "3m" (12:28); the full text came at 15:25, when
+    # Facebook showed only "2h" -> the lead said "published 13:25", an hour too late
+    first_time = datetime(2026, 12, 10, 12, 28, tzinfo=UTC)
+    first = db.add_post(make_post(1, text=CUT, posted_at=first_time, text_truncated=True), NOT_LEAD)
+    coarse = datetime(2026, 12, 10, 13, 25, tzinfo=UTC)
+    db.add_post(make_post(1, text=FULL, posted_at=coarse), LEAD)
+    assert db.get_lead(first.id)["posted_at"] == first_time.isoformat()
+
+
 def test_a_lead_is_never_sent_again_when_more_text_arrives(db: Database) -> None:
     db.add_post(make_post(1, text=CUT), LEAD)  # the cut text already matched: sent
     assert db.add_post(make_post(1, text=FULL), LEAD) is None

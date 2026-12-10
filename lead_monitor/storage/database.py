@@ -222,7 +222,7 @@ class Database:
                 post_id = seen["id"]
                 self._conn.execute(
                     """
-                    UPDATE posts SET text = ?, content_hash = ?, posted_at = COALESCE(?, posted_at),
+                    UPDATE posts SET text = ?, content_hash = ?, posted_at = COALESCE(posted_at, ?),
                                      saved_at = ?, is_duplicate = ?, is_lead = ?, matched_keywords = ?
                     WHERE id = ?
                     """,
