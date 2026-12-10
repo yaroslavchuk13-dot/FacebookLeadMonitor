@@ -3,7 +3,10 @@
 (() => {
   const ARTICLE = '[role="article"]';
   const FEED = '[role="feed"]';
-  const MESSAGE = '[data-ad-preview="message"], [data-ad-comet-preview="message"]';
+  // The post's text block. Facebook marks it in several ways; posts with a title ("Fire door
+  // projects" in bold, 10.12.2026) have only data-ad-rendering-role="story_message".
+  const MESSAGE =
+    '[data-ad-preview="message"], [data-ad-comet-preview="message"], [data-ad-rendering-role="story_message"]';
   const AUTHOR_LINKS = "h2 a[href], h3 a[href], h4 a[href], strong a[href]";
   const AUTHOR_HEADINGS = "h2, h3, h4, strong";
   const NOT_TEXT = '[role="button"], a, h2, h3, h4, strong';
@@ -242,7 +245,8 @@
   }
 
   function findText(post) {
-    let blocks = own(post, MESSAGE);
+    // Outermost blocks only: one marker may sit inside another, the text must not come twice.
+    let blocks = own(post, MESSAGE).filter((el) => !el.parentElement?.closest(MESSAGE));
     if (!blocks.length) {
       // Fallback: innermost dir="auto" blocks that are not buttons, links or headers.
       blocks = own(post, '[dir="auto"]').filter(

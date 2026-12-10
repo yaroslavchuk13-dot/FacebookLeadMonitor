@@ -163,3 +163,16 @@ test("post page: another post's text is not taken for this one", async () => {
   const read = await readPostPage("Fire stoppers needed in Croydon, £200 a day");
   assert.equal(read.status, "not_found");
 });
+
+test("a post with a title: its text block is story_message, its 'See more' is clicked (real post, 10.12.2026)", async () => {
+  // Facebook's markup of "Fire door projects": no data-ad-preview, the button inside story_message
+  const STORY = '[data-ad-rendering-role="story_message"]';
+  const button = seeMore();
+  const post = new El().add(
+    new El([STORY]).add(new El(["h3"], { text: "Fire door projects" }), new El(['[dir="auto"]']).add(button)),
+    new El().add(new El(["video"])), // a video somewhere else in the unit (e.g. a comment)
+  );
+  assert.equal(isTruncated(post), true);
+  assert.equal(await clickButtons([post], isSeeMoreButton), 1);
+  assert.equal(button.clicks, 1);
+});
