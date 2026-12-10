@@ -15,14 +15,21 @@ async function post(settings, path, body) {
   return response.json();
 }
 
-/** Sends all posts in chunks. Throws if the server is unreachable or rejects the token. */
+/**
+ * Sends all posts in chunks. Throws if the server is unreachable or rejects the token.
+ * Returns { accepted, fullText }: fullText = links of cut posts to read on their own page.
+ */
 export async function sendPosts(settings, posts) {
   let accepted = 0;
+  const fullText = [];
   for (let i = 0; i < posts.length; i += MAX_POSTS_PER_REQUEST) {
     const result = await post(settings, "/api/posts", { posts: posts.slice(i, i + MAX_POSTS_PER_REQUEST) });
     accepted += result.accepted;
+    for (const url of Array.isArray(result.full_text) ? result.full_text : []) {
+      if (typeof url === "string" && !fullText.includes(url)) fullText.push(url);
+    }
   }
-  return accepted;
+  return { accepted, fullText };
 }
 
 /**

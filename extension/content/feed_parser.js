@@ -443,6 +443,38 @@
     };
   }
 
+  const POST_PAGE_TRIES = 4; // the post page renders its text a bit after the page is usable
+  const POST_PAGE_WAIT_MS = 1500;
+  const squash = (text) => String(text ?? "").toLowerCase().replace(/\s+/g, "");
+
+  /** The element that holds the post on its own page (its article, or the page column), or null. */
+  function postPageRoot(sample) {
+    const area = document.querySelector('[role="dialog"]') ?? document.querySelector('[role="main"]') ?? document.body;
+    const candidates = [...topLevelArticles(area).filter((a) => !isCommentArticle(a)), area];
+    return candidates.find((root) => squash(findText(root)).includes(sample)) ?? null;
+  }
+
+  /**
+   * On a post's own page: expands "See more" and reads the full text.
+   * `sample` is a line of the text cut in the feed, to be sure it is the same post.
+   * Returns { status: "ok", text, truncated, button } or { status: "not_found", reason }.
+   */
+  async function readPostPage(sample) {
+    const want = squash(sample);
+    let root = null;
+    for (let i = 0; i < POST_PAGE_TRIES && !root; i += 1) {
+      root = want ? postPageRoot(want) : null;
+      if (!root && i < POST_PAGE_TRIES - 1) await sleep(POST_PAGE_WAIT_MS);
+    }
+    if (!root) return { status: "not_found", reason: "на сторінці поста не знайшовся текст цього поста" };
+    await expandPosts([root]);
+    const cut = textButtons(root, isSeeMoreButton);
+    const button = cut[0]
+      ? { label: String(cut[0].innerText ?? "").replace(/\s+/g, " ").trim().slice(0, 40), inText: Boolean(cut[0].closest(MESSAGE)) }
+      : null;
+    return { status: "ok", text: findText(root), truncated: cut.length > 0, button, leftPage: drainLeftPageLog() };
+  }
+
   /**
    * Structure-only report of the current feed, for debugging the parser on real pages.
    * Contains counts and link shapes only — no names, no post text.
@@ -512,6 +544,7 @@
   globalThis.FLM = Object.assign(globalThis.FLM ?? {}, {
     parseFeed,
     diagnoseFeed,
+    readPostPage,
     feedInternals: { clickButtons, isTruncated }, // unit tests only
   });
 })();

@@ -83,7 +83,10 @@ globalThis.fetch = async (url, init) => {
   const body = JSON.parse(init.body);
   fake.requests.push({ path, body });
   if (path === "/api/profile_result") fake.profileCheck = null; // the server closes the check
-  const json = path === "/api/posts" ? { accepted: body.posts.length, rejected: 0 } : { ok: true };
+  // full_text: the server asks once for the full text of these cut posts
+  const fullText = fake.fullText ?? [];
+  if (path === "/api/posts") fake.fullText = [];
+  const json = path === "/api/posts" ? { accepted: body.posts.length, rejected: 0, full_text: fullText } : { ok: true };
   return { ok: true, status: 200, json: async () => json };
 };
 
@@ -143,6 +146,7 @@ beforeEach(() => {
     scriptArgs: [],
     sendsComplete: true,
     pageReady: true,
+    fullText: [],
   });
   Object.assign(timing, { pageLoadTimeoutMs: 45000, readyPollMs: 1000 });
 });
@@ -666,4 +670,67 @@ test("posts are not remembered while the server is down (they are retried)", asy
   fake.pageResult = okPage(post(1));
   await runTick();
   assert.deepEqual(monitor().knownPosts?.aaa ?? [], []);
+});
+
+
+// --- full text of a post cut by "See more" ------------------------------------------------------
+
+const CUT_POST = {
+  ...post(7),
+  text: "Fire door projects\nPaul from H and H Maintenance here.\nMy Client needs some fire doors works…",
+  text_truncated: true,
+};
+const FULL_TEXT = `${CUT_POST.text}\nProjects across London, all required works`;
+
+function feedThenPostPage(...postPages) {
+  let reads = 0;
+  return () => (reads++ === 0 ? okPage(CUT_POST) : postPages[Math.min(reads - 2, postPages.length - 1)]);
+}
+
+test("a cut post the server asks for: its own page is opened and the full text is sent", async () => {
+  fake.fullText = [CUT_POST.post_url];
+  fake.pageResult = feedThenPostPage({ status: "ok", text: FULL_TEXT, truncated: false });
+  await runTick();
+
+  assert.deepEqual(fake.navigations.map((u) => new URL(u).pathname), ["/groups/aaa/", "/groups/aaa/posts/7/"]);
+  assert.deepEqual(fake.scriptArgs.at(-1), ["My Client needs some fire doors works"]); // to recognise the post
+  const sent = postRequests().map((r) => r.body.posts.map((p) => p.text));
+  assert.deepEqual(sent, [[CUT_POST.text], [FULL_TEXT]]);
+  assert.equal(postRequests()[1].body.posts[0].text_truncated, false);
+  assert.ok(monitor().knownPosts.aaa.includes(CUT_POST.post_url)); // read in full: not again
+  assert.equal(alertRequests().length, 0);
+});
+
+test("the full text cannot be read: tries twice, alerts the tech bot, goes on; tries again next visit", async () => {
+  const stuck = { status: "ok", text: CUT_POST.text, truncated: true, button: { label: "See more", inText: false } };
+  fake.fullText = [CUT_POST.post_url];
+  fake.pageResult = feedThenPostPage(stuck);
+  await runTick();
+
+  const pages = fake.navigations.map((u) => new URL(u).pathname);
+  assert.deepEqual(pages, ["/groups/aaa/", "/groups/aaa/posts/7/", "/groups/aaa/posts/7/"]);
+  assert.equal(alertRequests().length, 1);
+  const alert = alertRequests()[0].body;
+  assert.equal(alert.kind, "error");
+  assert.equal(alert.group_id, "aaa");
+  assert.match(alert.message, /не вдалося прочитати повний текст поста \(2 спроби\)/);
+  assert.match(alert.message, /«See more» є \(поза блоком тексту поста\)/);
+  assert.ok(alert.message.includes(CUT_POST.post_url));
+  assert.ok(!(monitor().knownPosts.aaa ?? []).includes(CUT_POST.post_url)); // read again next time
+  assert.equal(monitor().lastRun.status, "ok"); // the group visit itself is fine
+
+  // next visit of the group: the server asks again -> the same alert again, until it works
+  fake.fullText = [CUT_POST.post_url];
+  fake.pageResult = feedThenPostPage(stuck);
+  fake.store.monitor.groupLastVisit = { aaa: 0, bbb: Date.now() };
+  await runTick();
+  assert.equal(alertRequests().length, 2);
+});
+
+test("a login page on the post page stops the monitor like on a group", async () => {
+  fake.fullText = [CUT_POST.post_url];
+  fake.pageResult = feedThenPostPage({ status: "login_required" });
+  await runTick();
+  assert.equal(monitor().running, false);
+  assert.equal(alertRequests().at(-1).body.kind, "login_required");
 });

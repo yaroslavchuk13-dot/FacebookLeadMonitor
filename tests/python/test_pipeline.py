@@ -151,3 +151,30 @@ def test_low_pay_is_saved_but_not_a_lead(tmp_path: Path) -> None:
     assert len(new) == 5
     assert sorted(lead.post.post_url[-3:-1] for lead in leads) == ["/3", "/4", "/5"]
     db.close()
+
+
+def test_cut_posts_about_the_trade_are_asked_in_full(tmp_path: Path) -> None:
+    # real case (10.12.2026): "London" and "required" were hidden below "See more"
+    path = tmp_path / "keywords.txt"
+    path.write_text(
+        "[trade]\nfire door*\n[offer]\nrequired\n[location]\nlondon\n[exclude]\nfor sale\n", encoding="utf-8"
+    )
+    db = Database(tmp_path / "monitor.db")
+    processor = PostProcessor(db, KeywordFile(path))
+    cut = "Fire door projects\nPaul from H and H Maintenance here.\nMy Client needs some fire doors works…"
+
+    def post(n: int, text: str, truncated: bool = True, url: str | None = None) -> FacebookPost:
+        return make_post(n, text).model_copy(
+            update={"text_truncated": truncated, **({"post_url": url} if url else {})}
+        )
+
+    posts = [
+        post(1, cut),  # the trade, nothing else yet: read in full
+        post(2, cut, truncated=False),  # not cut: nothing more to read
+        post(3, "Selling a sofa…"),  # cut, but not about the trade
+        post(4, "Fire doors for sale…"),  # already excluded
+        post(5, "Fire door fitter required in London…"),  # already a lead
+        post(6, cut, url="https://www.facebook.com/groups/g1/?flm_post=abc"),  # no link to open
+    ]
+    assert processor.needs_full_text(posts) == [posts[0].post_url]
+    db.close()

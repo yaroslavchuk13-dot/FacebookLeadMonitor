@@ -66,7 +66,7 @@ def test_valid_posts_accepted() -> None:
     body = {"posts": [VALID_POST, {**VALID_POST, "post_url": VALID_POST["post_url"] + "?x=1"}]}
     (status, data), received = call(lambda c: post_json(c, body))
     assert status == 200
-    assert data == {"accepted": 2, "rejected": 0}
+    assert data == {"accepted": 2, "rejected": 0, "full_text": []}
     assert [p.group_id for p in received] == ["123", "123"]
 
 
@@ -74,13 +74,13 @@ def test_invalid_posts_rejected_individually() -> None:
     body = {"posts": [VALID_POST, {**VALID_POST, "text": ""}, {"junk": True}]}
     (status, data), received = call(lambda c: post_json(c, body))
     assert status == 200
-    assert data == {"accepted": 1, "rejected": 2}
+    assert data == {"accepted": 1, "rejected": 2, "full_text": []}
     assert len(received) == 1
 
 
 def test_all_invalid_does_not_call_sink() -> None:
     (status, data), received = call(lambda c: post_json(c, {"posts": [{"junk": 1}]}))
-    assert data == {"accepted": 0, "rejected": 1}
+    assert data == {"accepted": 0, "rejected": 1, "full_text": []}
     assert received == []
 
 
@@ -190,3 +190,15 @@ def test_control_reports_pause_and_marks_extension_alive() -> None:
     assert denied_status == 401
     assert state.extension_running is True
     assert state.seconds_since_seen() is not None and state.seconds_since_seen() < 5
+
+
+def test_the_answer_lists_posts_to_read_in_full() -> None:
+    async def sink(posts: list[FacebookPost]) -> list[str]:
+        return [posts[0].post_url]
+
+    async def runner() -> Any:
+        async with TestClient(TestServer(create_app(TOKEN, sink))) as client:
+            return await post_json(client, {"posts": [VALID_POST]})
+
+    status, data = asyncio.run(runner())
+    assert status == 200 and data["full_text"] == [VALID_POST["post_url"]]

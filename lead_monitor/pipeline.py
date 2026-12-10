@@ -17,6 +17,7 @@ from lead_monitor.storage.database import Database, StoredPost
 log = logging.getLogger(__name__)
 
 LeadHandler = Callable[[StoredPost], Awaitable[None]]
+FALLBACK_LINK_MARK = "flm_post="  # a group link made by the extension: the post itself has no link
 
 
 async def log_lead(lead: StoredPost) -> None:
@@ -89,6 +90,27 @@ class PostProcessor:
                 except Exception:  # one failing handler must not lose the others
                     log.exception("Lead handler %s failed for lead #%d", handler.__name__, lead.id)
         return new_posts
+
+    def needs_full_text(self, posts: list[FacebookPost]) -> list[str]:
+        """Links of posts cut by "See more" that are worth opening on their own page.
+
+        Only posts that already name the trade (fire door, fire stopping…) but are not leads yet:
+        the place or the offer may be in the hidden part (real case 10.12.2026: "London" and
+        "required" were below "See more" and the lead came 3 hours late). Posts already excluded,
+        or without a real link (the extension cannot open them), are skipped.
+        """
+        keyword_filter = self.keywords.get()
+        if not keyword_filter.enabled:
+            return []
+        trade = next(iter(keyword_filter.groups))  # the first section: [trade]
+        links: list[str] = []
+        for post in posts:
+            if not post.text_truncated or FALLBACK_LINK_MARK in post.post_url or post.post_url in links:
+                continue
+            match = keyword_filter.match(post.text)
+            if not match.is_lead and not match.excluded_by and trade not in match.missing_groups:
+                links.append(post.post_url)
+        return links
 
     def _pays_too_little(self, text: str) -> bool:
         if not self.min_day_rate:

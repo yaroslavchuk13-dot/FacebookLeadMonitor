@@ -1,6 +1,13 @@
 // Monitor loop: continuous round of the groups (each checked at least every 2.5 min) -> server.
 // Stops completely on a checkpoint / login page — no attempts to bypass it.
 import { failureMessage, REPEATED_FAILURES, repeatedFailureMessage } from "../lib/failures.js";
+import {
+  FULL_TEXT_ATTEMPTS,
+  FULL_TEXT_PER_VISIT,
+  fullTextFailureMessage,
+  fullTextOutcome,
+  sampleLine,
+} from "../lib/full_text.js";
 import { groupFeedUrl } from "../lib/groups.js";
 import {
   addToOutbox,
@@ -349,8 +356,18 @@ async function visitAndDeliver(settings, monitor, groupId) {
   if (delivery.sent > 0 || !(visit.posts ?? []).length) {
     knownPosts[groupId] = rememberPosts(knownPosts[groupId], visit.posts ?? []);
   }
+  // Cut posts the server asked for: read on their own page (the "See more" of the feed failed).
+  const full = await readFullTexts(settings, visit.tabId, groupId, delivery.fullText, visit.posts ?? []);
+  if (full.stopped) return;
+  if (full.posts.length) {
+    const again = await deliver(settings, full.posts);
+    delivery.sent += again.sent;
+    // Read once in full: not again on every visit (even if Facebook still cuts a few words).
+    const read = full.posts.map((p) => ({ ...p, text_truncated: false }));
+    if (again.sent > 0) knownPosts[groupId] = rememberPosts(knownPosts[groupId], read);
+  }
   await updateMonitor({
-    tabId: visit.tabId,
+    tabId: full.tabId ?? visit.tabId,
     knownPosts,
     notifyQueue: queue,
     groupFailures: failures,
@@ -361,6 +378,67 @@ async function visitAndDeliver(settings, monitor, groupId) {
     postsSent: monitor.postsSent + delivery.sent,
     lastRun: runInfo(groupId, visit, delivery),
   });
+}
+
+/**
+ * Opens the pages of cut posts (at most FULL_TEXT_PER_VISIT) and reads their full text,
+ * FULL_TEXT_ATTEMPTS tries each. A post that still fails: an alert to the tech support bot, and the
+ * monitor goes on; the next visit of the group tries again (and alerts again) until it works.
+ * Returns { posts: posts with the full text, tabId, stopped }.
+ */
+async function readFullTexts(settings, tabId, groupId, links = [], posts = []) {
+  const byUrl = new Map(posts.map((p) => [p.post_url, p]));
+  const todo = links.filter((url) => byUrl.has(url)).slice(0, FULL_TEXT_PER_VISIT); // this group's posts
+  const done = [];
+  for (const url of todo) {
+    const cut = byUrl.get(url);
+    let outcome = null;
+    for (let attempt = 1; attempt <= FULL_TEXT_ATTEMPTS && !outcome?.ok; attempt += 1) {
+      if (attempt > 1) await sleep(timing.hiccupRetryMs);
+      const read = await readFullPost(tabId, url, cut.text);
+      tabId = read.tabId ?? tabId;
+      await reportLeftPage(settings, groupId, read.leftPage);
+      if (STOP_STATES.has(read.status)) {
+        const alert = { kind: read.status, message: STOP_MESSAGES[read.status], at: Date.now() };
+        await updateMonitor({ tabId, currentVisit: null });
+        await sendAlert(settings, { kind: alert.kind, message: alert.message, group_id: groupId, stopped: true });
+        await stopMonitor(alert);
+        return { posts: done, tabId, stopped: true };
+      }
+      outcome = fullTextOutcome(cut.text, read);
+    }
+    if (outcome.ok) {
+      done.push({ ...cut, text: outcome.text, text_truncated: outcome.truncated });
+    } else {
+      const message = fullTextFailureMessage(groupId, url, outcome.reason, FULL_TEXT_ATTEMPTS);
+      await sendAlert(settings, { kind: "error", message, group_id: groupId });
+    }
+  }
+  return { posts: done, tabId, stopped: false };
+}
+
+/** Opens a post's own page and reads its full text. Returns the page's answer plus tabId. */
+async function readFullPost(tabId, url, cutText) {
+  let tab;
+  try {
+    tab = await ensureTab(tabId);
+    await navigateAndWait(tab.id, url, '[role="main"]');
+    await sleep(randomBetween(timing.renderWaitMinMs, timing.renderWaitMaxMs));
+    const target = { tabId: tab.id };
+    await chrome.scripting.executeScript({ target, files: CONTENT_SCRIPTS });
+    const [{ result }] = await chrome.scripting.executeScript({
+      target,
+      args: [sampleLine(cutText)],
+      func: async (sample) => {
+        const state = globalThis.FLM.pageState();
+        if (state !== "ok") return { status: state };
+        return globalThis.FLM.readPostPage(sample);
+      },
+    });
+    return { ...result, tabId: tab.id };
+  } catch (err) {
+    return { status: "error", reason: `сторінку поста не вдалося відкрити: ${err.message}`, tabId: tab?.id ?? null };
+  }
 }
 
 /** Opens the author's profile, sends numbers/flags to the server (scam check). */
@@ -409,14 +487,14 @@ function runInfo(groupId, visit, delivery = { sent: 0, error: null }) {
 /** Puts posts into the outbox and tries to send the whole outbox. */
 async function deliver(settings, posts) {
   const outbox = addToOutbox(await loadOutbox(), posts);
-  if (!outbox.length) return { sent: 0, error: null };
+  if (!outbox.length) return { sent: 0, error: null, fullText: [] };
   try {
-    await sendPosts(settings, outbox);
+    const { fullText } = await sendPosts(settings, outbox);
     await saveOutbox([]);
-    return { sent: outbox.length, error: null };
+    return { sent: outbox.length, error: null, fullText };
   } catch (err) {
     await saveOutbox(outbox); // retry on the next tick
-    return { sent: 0, error: `Сервер недоступний: ${err.message}. У черзі: ${outbox.length}` };
+    return { sent: 0, error: `Сервер недоступний: ${err.message}. У черзі: ${outbox.length}`, fullText: [] };
   }
 }
 

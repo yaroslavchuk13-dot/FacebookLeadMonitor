@@ -124,3 +124,42 @@ test("'More' under a video post's text is clicked like 'See more'", async () => 
   assert.equal(isTruncated(post), true);
   assert.equal(await clickButtons([post], isSeeMoreButton), 1);
 });
+
+// --- a post's own page: the full text of a post cut in the feed ---------------------------------
+
+const { readPostPage } = globalThis.FLM;
+const CUT = "Fire door projects\nPaul from H and H Maintenance here.\nMy Client needs some fire doors works to be quoted for..";
+const FULL = `${CUT}\nI have a couple of Projects across London on fire doors remedial works.\nMany thanks`;
+
+function postPage(onClick) {
+  const message = new El([MESSAGE], { text: CUT });
+  const button = seeMore(() => onClick(message));
+  message.add(button);
+  const main = new El(['[role="main"]']).add(message);
+  globalThis.document = { querySelector: (s) => (s === '[role="main"]' ? main : null), body: main };
+  return { message, button };
+}
+
+test("post page: 'See more' is clicked and the full text is read", async () => {
+  postPage((message) => {
+    message.innerText = FULL;
+    message.children = [];
+  });
+  const read = await readPostPage("My Client needs some fire doors works to be quoted for..");
+  assert.equal(read.status, "ok");
+  assert.equal(read.text, FULL);
+  assert.equal(read.truncated, false);
+});
+
+test("post page: the button stays and the text is still cut -> reported with the button", async () => {
+  postPage(() => {});
+  const read = await readPostPage("Paul from H and H Maintenance here.");
+  assert.equal(read.truncated, true);
+  assert.deepEqual(read.button, { label: "See more", inText: true });
+});
+
+test("post page: another post's text is not taken for this one", async () => {
+  postPage(() => {});
+  const read = await readPostPage("Fire stoppers needed in Croydon, £200 a day");
+  assert.equal(read.status, "not_found");
+});

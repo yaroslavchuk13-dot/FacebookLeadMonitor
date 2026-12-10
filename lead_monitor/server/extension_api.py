@@ -25,7 +25,8 @@ TOKEN_HEADER = "X-Extension-Token"
 MAX_POSTS_PER_REQUEST = 100
 MAX_BODY_BYTES = 2_000_000
 
-PostSink = Callable[[list[FacebookPost]], Awaitable[None]]
+# Returns the links of posts whose full text the extension should read on the post's own page.
+PostSink = Callable[[list[FacebookPost]], Awaitable[list[str] | None]]
 AlertSink = Callable[[ExtensionAlert], Awaitable[None]]
 
 TOKEN_KEY = web.AppKey("token", str)
@@ -115,10 +116,9 @@ async def receive_posts(request: web.Request) -> web.Response:
             fields = sorted({".".join(map(str, e["loc"])) for e in exc.errors()})
             log.warning("Rejected post #%d: invalid fields %s", index, fields)
 
-    if accepted:
-        await request.app[SINK_KEY](accepted)
+    full_text = (await request.app[SINK_KEY](accepted) if accepted else None) or []
     log.info("Received %d posts (%d rejected)", len(accepted), rejected)
-    return web.json_response({"accepted": len(accepted), "rejected": rejected})
+    return web.json_response({"accepted": len(accepted), "rejected": rejected, "full_text": full_text})
 
 
 async def receive_alert(request: web.Request) -> web.Response:

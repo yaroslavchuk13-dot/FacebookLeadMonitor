@@ -123,9 +123,10 @@ async def run(settings: Settings) -> None:
         max_age_hours=settings.lead_max_age_hours, min_day_rate=settings.min_day_rate,
     )
 
-    async def posts_sink(posts: list[FacebookPost]) -> None:
+    async def posts_sink(posts: list[FacebookPost]) -> list[str]:
         state.last_posts_at = time.time()
         await processor.handle_posts(posts)
+        return processor.needs_full_text(posts)
 
     async def alert_sink(alert: ExtensionAlert) -> None:
         await log_alert_sink(alert)
