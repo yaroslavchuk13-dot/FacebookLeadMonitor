@@ -2,7 +2,8 @@
 
 Two roles, each a TelegramService with its own bot token and chat:
 - the customer's bot ("leads"): new leads; also alerts when there is no admin bot;
-- the admin (tech support) bot ("admin"): errors, "extension is silent", start / stop.
+- the admin (tech support) bot ("admin"): errors, "extension is silent", start / stop, and a copy
+  of every lead once the customer's bot has sent it (copy_leads_to).
 Both answer /status /pause /resume; the pause is shared (one MonitorState).
 
 Leads are delivered from the database (posts with notified_at IS NULL), so nothing is lost
@@ -11,6 +12,7 @@ when Telegram is unreachable, and messages are spaced to respect Telegram rate l
 
 import asyncio
 import logging
+from collections import deque
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -78,6 +80,9 @@ class TelegramService:
         self._edits: set[int] = set()  # lead ids whose message must be updated (scam verdict)
         self._wake = asyncio.Event()
         self.last_round_failed = False  # True if the last delivery round hit a network error
+        # Customer's bot: every lead it sent is copied to this service (the admin bot), if set.
+        self.copy_leads_to: TelegramService | None = None
+        self._copies: deque[dict[str, Any]] = deque()  # admin bot: copies of sent leads, in order
 
     # --- inputs from the pipeline / server ---------------------------------------------
 
@@ -99,6 +104,11 @@ class TelegramService:
         await self._alerts.put(text)
         self._wake.set()
 
+    async def queue_lead_copy(self, lead: dict[str, Any]) -> None:
+        """A lead the customer's bot has just sent: the same message goes to this chat too."""
+        self._copies.append(lead)
+        self._wake.set()
+
     # --- delivery ---------------------------------------------------------------------------
 
     async def deliver_once(self) -> int:
@@ -115,8 +125,16 @@ class TelegramService:
                 return sent
             sent += 1
 
+        while self._copies:
+            ok, _message = await self._post_lead(self._copies[0])
+            if ok is None:  # network problem: keep the copy (and the order) for the next round
+                self.last_round_failed = True
+                return sent
+            self._copies.popleft()
+            sent += int(ok)
+
         if self.role != "leads":
-            return sent  # the admin bot gets no leads
+            return sent  # the admin bot sends no leads of its own, only the copies above
 
         leads = await asyncio.to_thread(self.database.pending_leads)
         for lead in leads:
@@ -158,7 +176,12 @@ class TelegramService:
             return False
         return None if result is None else True
 
-    async def _send_lead(self, lead: dict[str, Any]) -> bool | None:
+    async def _post_lead(self, lead: dict[str, Any]) -> tuple[bool | None, Any]:
+        """Sends the lead message to this chat; a plain short one if Telegram rejects the formatted one.
+
+        Returns (True, message) when sent, (None, None) on a network problem (retry later),
+        (False, None) when Telegram rejected both messages (retrying will not help).
+        """
         markup = _lead_markup(lead)
         try:
             message = await self._call(
@@ -172,17 +195,19 @@ class TelegramService:
                 message = await self._call(lambda: self.bot.send_message(self.chat_id, plain, parse_mode=None))
             except TelegramBadRequest as err2:
                 log.error("Telegram rejected the plain message for lead #%d too: %s", lead["id"], err2)
-                await asyncio.to_thread(self.database.mark_notified, lead["id"], None)
-                return False
-            if message is None:
-                return None
-            await asyncio.to_thread(self.database.mark_notified, lead["id"], message.message_id)
-            return True
-        if message is None:
+                return False, None
+        return (None, None) if message is None else (True, message)
+
+    async def _send_lead(self, lead: dict[str, Any]) -> bool | None:
+        ok, message = await self._post_lead(lead)
+        if ok is None:
             return None
-        await asyncio.to_thread(self.database.mark_notified, lead["id"], message.message_id)
-        log.info("Lead #%d sent to Telegram", lead["id"])
-        return True
+        await asyncio.to_thread(self.database.mark_notified, lead["id"], message.message_id if ok else None)
+        if ok:
+            log.info("Lead #%d sent to Telegram", lead["id"])
+            if self.copy_leads_to is not None:
+                await self.copy_leads_to.queue_lead_copy(lead)
+        return ok
 
     async def _send(self, text: str) -> bool:
         try:

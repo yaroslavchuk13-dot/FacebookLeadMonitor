@@ -330,3 +330,49 @@ def test_hidden_time_is_bounded_by_the_previous_check() -> None:
     assert "🔎 <b>Знайдено:</b> 01.12 17:52 (не пізніше ніж через 7 хв після публікації)" in text
     real = {**lead, "posted_at": "2026-12-01T17:50:00+00:00"}  # the real time wins
     assert "через 2 хв після публікації" in format_lead(real, now=now)
+
+
+def test_admin_bot_gets_a_copy_of_every_lead_after_the_customer(tmp_path: Path) -> None:
+    db = Database(tmp_path / "monitor.db")
+    keywords = KeywordFile(tmp_path / "kw.txt")
+    customer_bot, admin_bot = FakeBot(), FakeBot()
+    customer = TelegramService(customer_bot, CHAT_ID, db, MonitorState(), keywords, send_interval=0)
+    admin = TelegramService(admin_bot, 222, db, MonitorState(), keywords, send_interval=0, role="admin")
+    customer.copy_leads_to = admin
+    add_lead(db, 1)
+    add_lead(db, 2)
+
+    async def scenario() -> None:
+        await admin.deliver_once()  # nothing sent to the customer yet: no copies
+        assert admin_bot.sent == []
+        await customer.deliver_once()
+        admin_bot.fail_with = ConnectionError("no internet")
+        await admin.deliver_once()  # the copies wait, nothing lost
+        assert admin.last_round_failed and admin_bot.sent == []
+        admin_bot.fail_with = None
+        await admin.deliver_once()
+
+    asyncio.run(scenario())
+    assert [m["text"] for m in admin_bot.sent] == [m["text"] for m in customer_bot.sent]  # the same messages
+    assert ["lead text 1" in admin_bot.sent[0]["text"], "lead text 2" in admin_bot.sent[1]["text"]] == [True, True]
+    assert all(m["chat_id"] == 222 for m in admin_bot.sent)
+    assert admin_bot.sent[0]["markup"].inline_keyboard[0][0].url.endswith("/posts/1/")
+    assert db.pending_leads() == []  # the copy never makes a lead pending again
+    db.close()
+
+
+def test_without_the_copy_setting_the_admin_bot_gets_no_leads(tmp_path: Path) -> None:
+    db = Database(tmp_path / "monitor.db")
+    keywords = KeywordFile(tmp_path / "kw.txt")
+    customer_bot, admin_bot = FakeBot(), FakeBot()
+    customer = TelegramService(customer_bot, CHAT_ID, db, MonitorState(), keywords, send_interval=0)
+    admin = TelegramService(admin_bot, 222, db, MonitorState(), keywords, send_interval=0, role="admin")
+    add_lead(db, 1)
+
+    async def scenario() -> None:
+        await customer.deliver_once()
+        await admin.deliver_once()
+
+    asyncio.run(scenario())
+    assert len(customer_bot.sent) == 1 and admin_bot.sent == []
+    db.close()

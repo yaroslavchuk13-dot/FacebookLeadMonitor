@@ -31,3 +31,12 @@ def test_admin_bot_is_used_only_when_it_is_a_separate_bot() -> None:
     assert _admin_token(settings(admin_bot_token="")) is None
     assert _admin_token(settings(admin_bot_token="222:admin")) == "222:admin"
     assert _admin_token(settings(admin_bot_token="111:customer")) is None  # the same bot: refused
+
+
+def test_lead_copies_to_the_admin_bot_are_on_by_default() -> None:
+    def settings(**kwargs: object) -> Settings:
+        return Settings(_env_file=None, telegram_bot_token="111:customer", **kwargs)
+
+    assert settings().admin_copy_leads is True
+    assert settings(admin_copy_leads="").admin_copy_leads is True
+    assert settings(admin_copy_leads="false").admin_copy_leads is False

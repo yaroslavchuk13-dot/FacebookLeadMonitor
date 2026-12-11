@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     # the customer's chat, and it answers /status /pause /resume too.
     admin_bot_token: SecretStr | None = None
     admin_chat_id: str | None = None
+    # The admin bot also gets a copy of every lead sent to the customer's bot.
+    admin_copy_leads: bool = True
 
     # AI
     ai_provider: Literal["none", "ollama", "openai"] = "none"
@@ -59,6 +61,12 @@ class Settings(BaseSettings):
     # Chrome extension bridge
     extension_port: int = Field(default=8765, ge=1024, le=65535)
     extension_token: SecretStr | None = None
+
+    @field_validator("admin_copy_leads", mode="before")
+    @classmethod
+    def _empty_is_on(cls, value: object) -> object:
+        """`ADMIN_COPY_LEADS=` (empty) keeps the default: copies on."""
+        return True if isinstance(value, str) and not value.strip() else value
 
     @field_validator(
         "telegram_bot_token",

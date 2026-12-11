@@ -111,6 +111,9 @@ async def run(settings: Settings) -> None:
         admin_chat = _parse_chat_id(settings.admin_chat_id, "ADMIN_CHAT_ID")
         admin = TelegramService(bots[-1], admin_chat, database, state, keywords, role="admin")
         log.info("Admin bot: errors and technical messages go there, the customer's chat gets leads only")
+        if telegram is not None and settings.admin_copy_leads:
+            telegram.copy_leads_to = admin
+            log.info("Admin bot: also gets a copy of every lead (ADMIN_COPY_LEADS)")
     # Errors, "extension is silent", start / stop: to the admin bot, else to the customer's chat.
     alerts = admin or telegram
 
