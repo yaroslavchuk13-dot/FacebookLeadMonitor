@@ -70,6 +70,7 @@ export const timing = {
   maxQueuePerTick: 3, // groups with new posts visited in one step (keeps the step short)
   queueGapMinMs: 3000, // short pause between those visits
   queueGapMaxMs: 6000,
+  profileRetryMs: 3000, // the profile header may render late: read the page again after this long
   profileCheckGapMs: PROFILE_CHECK_GAP_MS, // a profile check goes before overdue groups this rarely
 };
 const STOP_STATES = new Set(["checkpoint", "login_required"]);
@@ -586,6 +587,14 @@ async function visitNotifications(tabId) {
   }
 }
 
+const PROFILE_READS = 3;
+
+/** False while the page shows no facts about the account yet (or it hides all of them). */
+function profileLoaded(profile) {
+  if (profile.status === "unavailable" || profile.is_page || profile.is_locked) return true;
+  return [profile.friends, profile.followers, profile.intro_items].some((fact) => fact != null);
+}
+
 /** Opens a profile in the monitor tab. Returns { status, tabId, profile?, error? }. */
 async function visitProfile(profileUrl, tabId) {
   let tab;
@@ -595,14 +604,19 @@ async function visitProfile(profileUrl, tabId) {
     await sleep(randomBetween(timing.renderWaitMinMs, timing.renderWaitMaxMs));
     const target = { tabId: tab.id };
     await chrome.scripting.executeScript({ target, files: PROFILE_SCRIPTS });
-    const [{ result }] = await chrome.scripting.executeScript({
-      target,
-      func: () => {
-        const state = globalThis.FLM.pageState();
-        if (state !== "ok") return { status: state };
-        return { status: "ok", profile: globalThis.FLM.parseProfile() };
-      },
-    });
+    let result;
+    for (let attempt = 1; attempt <= PROFILE_READS; attempt += 1) {
+      [{ result }] = await chrome.scripting.executeScript({
+        target,
+        func: () => {
+          const state = globalThis.FLM.pageState();
+          if (state !== "ok") return { status: state };
+          return { status: "ok", profile: globalThis.FLM.parseProfile() };
+        },
+      });
+      if (result.status !== "ok" || profileLoaded(result.profile)) break;
+      if (attempt < PROFILE_READS) await sleep(timing.profileRetryMs);
+    }
     return { ...result, tabId: tab.id };
   } catch (err) {
     return { status: "error", error: err.message, tabId: tab?.id ?? null };

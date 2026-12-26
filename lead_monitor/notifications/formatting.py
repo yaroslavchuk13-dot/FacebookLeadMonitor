@@ -161,8 +161,8 @@ def format_scam(lead: dict[str, Any]) -> list[str]:
     if level == "green":
         return ["🛡 🟢 Явних ознак скаму не знайдено", *[f"✓ {escape(g)}" for g in green][:MAX_SCAM_REASONS]]
     found_green = [f"✓ {escape(g)}" for g in green][:MAX_SCAM_REASONS]
-    if not reasons_red:
-        reasons_red = ["• Мало даних про автора"]
+    if all(r.startswith("ℹ️") for r in red):  # nothing bad found, just not enough to say it is fine
+        return ["🛡 🟡 <b>Мало даних про автора</b> — перевірте самі", *reasons_red, *found_green]
     return ["🛡 🟡 <b>Будьте уважні</b>", *reasons_red, *found_green]
 
 

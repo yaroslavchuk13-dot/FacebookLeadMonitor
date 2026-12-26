@@ -49,7 +49,7 @@ test("no Intro section -> intro unknown (not 'empty')", () => {
 
 test("unavailable, locked, business page", () => {
   assert.deepEqual(extractProfileSignals("This content isn't available right now", null), { status: "unavailable" });
-  assert.deepEqual(extractProfileSignals("", null), { status: "unavailable" });
+  assert.deepEqual(extractProfileSignals("", null), { status: "error" });
   assert.equal(extractProfileSignals("Ivan locked his profile", PHOTO).is_locked, true);
   const page = extractProfileSignals("DBS Fire Ltd\nPage · Construction company\n2.5K followers", PHOTO);
   assert.equal(page.is_page, true);
@@ -102,6 +102,35 @@ test("header with followers and 'Personal details' (real profile from 05.12.2026
   assert.equal(p.friends, null);
   assert.equal(p.intro_items, 2);
   assert.equal(p.has_photo, true);
+});
+
+test("a shared deleted post does not make the profile unavailable", () => {
+  const s = extractProfileSignals("Ivan\n500 friends\nPosts\nThis content isn't available right now", PHOTO);
+  assert.equal(s.status, "ok");
+  assert.equal(s.friends, 500);
+});
+
+test("Ukrainian interface", () => {
+  const text = "Іван\n1 234 друзі\nКоротко\nЖиве в Лондоні\nПрацює в Fire Ltd\nПриєднався до Facebook у 2013";
+  const s = extractProfileSignals(text, PHOTO);
+  assert.equal(s.friends, 1234);
+  assert.equal(s.intro_items, 2);
+  assert.equal(s.joined_year, 2013);
+  assert.equal(extractProfileSignals("Іван\n1,2 тис. друзів", PHOTO).friends, 1200);
+});
+
+test("friends in common and friend requests are not the friend count", () => {
+  assert.equal(extractProfileSignals("5 friends in common", PHOTO).friends, null);
+  assert.equal(extractProfileSignals("15 friends in common", PHOTO).friends, null);
+  assert.equal(extractProfileSignals("3 friend requests", PHOTO).friends, null);
+  assert.equal(extractProfileSignals("Ivan\n1 friend", PHOTO).friends, 1);
+});
+
+test("intro: posts are not counted, unknown lines are not 'empty'", () => {
+  const intro = (...lines) => extractProfileSignals(["Ivan", "20 friends", "Intro", ...lines].join("\n"), PHOTO).intro_items;
+  assert.equal(intro("No intro to show", "Posts", "From Monday we need 2 men", "Single"), 0);
+  assert.equal(intro("Owner at DBS Fire", "Lives in London", "Posts"), 2);
+  assert.equal(intro("Dad of three, fire doors all day", "Posts"), null);
 });
 
 // --- which part of the page is read: a tiny fake DOM ----------------------------------------

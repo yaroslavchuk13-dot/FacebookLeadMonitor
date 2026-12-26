@@ -15,7 +15,7 @@ from lead_monitor.filters.keywords import KeywordFile, KeywordMatch
 from lead_monitor.notifications.formatting import format_lead
 from lead_monitor.notifications.telegram import TelegramService
 from lead_monitor.scam.rules import ProfileSignals, ScamRules
-from lead_monitor.scam.service import NOTE_PROFILE_NOT_CHECKED, ScamChecker
+from lead_monitor.scam.service import MAX_PROFILE_ATTEMPTS, NOTE_NO_PROFILE_LINK, NOTE_PROFILE_NOT_CHECKED, ScamChecker
 from lead_monitor.server.extension_api import TOKEN_HEADER, create_app
 from lead_monitor.storage.database import Database, StoredPost
 
@@ -128,10 +128,38 @@ def test_profile_error_gives_verdict_without_profile(env) -> None:
     checker, db, _ = env
     lead = add_lead(db, make_post(1))
     asyncio.run(checker.on_new_lead(lead))
-    asyncio.run(checker.complete(asyncio.run(checker.next_task())["id"], ProfileSignals(status="error")))
+    for _ in range(MAX_PROFILE_ATTEMPTS):  # tried again before giving up
+        assert db.get_lead(lead.id)["scam_level"] == "pending"
+        asyncio.run(checker.complete(asyncio.run(checker.next_task())["id"], ProfileSignals(status="error")))
+    assert asyncio.run(checker.next_task()) is None
     row = db.get_lead(lead.id)
     assert row["scam_level"] == "yellow"
     assert row["scam_red"] == ["ℹ️ Профіль автора не вдалося відкрити"]
+
+
+def test_a_failed_profile_does_not_block_the_others(env) -> None:
+    checker, db, _ = env
+    asyncio.run(checker.on_new_lead(add_lead(db, make_post(1))))
+    other = "https://www.facebook.com/profile.php?id=43"
+    asyncio.run(checker.on_new_lead(add_lead(db, make_post(2, text="Fire stopper needed, E14", profile=other))))
+    # nothing was read (the page did not load): same as an error
+    asyncio.run(checker.complete(asyncio.run(checker.next_task())["id"], ProfileSignals()))
+    assert asyncio.run(checker.next_task())["profile_url"] == other
+
+
+def test_half_read_profile_is_not_cached(env) -> None:
+    checker, db, _ = env
+    asyncio.run(checker.on_new_lead(add_lead(db, make_post(1))))
+    asyncio.run(checker.complete(asyncio.run(checker.next_task())["id"], ProfileSignals(has_photo=True)))
+    assert db.get_author_profile(PROFILE, 7) is None
+
+
+def test_name_without_a_profile_link_is_not_called_anonymous(env) -> None:
+    checker, db, _ = env
+    lead = add_lead(db, make_post(1, profile=None, author="Ivan Petrenko"))
+    asyncio.run(checker.on_new_lead(lead))
+    row = db.get_lead(lead.id)
+    assert (row["scam_level"], row["scam_red"]) == ("yellow", [NOTE_NO_PROFILE_LINK])
 
 
 def test_expired_check_gets_verdict_without_profile(env) -> None:

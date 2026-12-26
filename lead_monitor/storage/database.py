@@ -97,6 +97,17 @@ MIGRATIONS: list[str] = [
     """
     DELETE FROM author_profiles;
     """,
+    # 8: the cache keeps what was read from the profile (numbers and flags), not ready signs, so new
+    # rules apply at once; a profile that did not open is tried again (attempts).
+    """
+    DROP TABLE author_profiles;
+    CREATE TABLE author_profiles (
+        profile_url TEXT PRIMARY KEY,
+        signals     TEXT NOT NULL,
+        checked_at  TEXT NOT NULL
+    );
+    ALTER TABLE profile_checks ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+    """,
 ]
 
 # Columns returned for a lead (Telegram notifier, statistics).
@@ -355,9 +366,22 @@ class Database:
         with self._lock:
             row = self._conn.execute(
                 "SELECT id, post_id, profile_url FROM profile_checks WHERE status = 'pending' "
-                "ORDER BY id LIMIT 1"
+                "ORDER BY attempts, id LIMIT 1"
             ).fetchone()
         return dict(row) if row else None
+
+    def count_failed_attempt(self, profile_url: str) -> int:
+        """The profile did not open: returns how many times that happened for the pending checks."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE profile_checks SET attempts = attempts + 1 WHERE profile_url = ? AND status = 'pending'",
+                (profile_url,),
+            )
+            row = self._conn.execute(
+                "SELECT MAX(attempts) AS n FROM profile_checks WHERE profile_url = ? AND status = 'pending'",
+                (profile_url,),
+            ).fetchone()
+        return row["n"] or 0
 
     def get_profile_check(self, check_id: int) -> dict[str, Any] | None:
         with self._lock:
@@ -394,22 +418,22 @@ class Database:
             )
         return [r["post_id"] for r in rows]
 
-    def get_author_profile(self, profile_url: str, max_age_days: int) -> dict[str, list[str]] | None:
+    def get_author_profile(self, profile_url: str, max_age_days: int) -> dict[str, Any] | None:
         since = (datetime.now(UTC) - timedelta(days=max_age_days)).isoformat(timespec="seconds")
         with self._lock:
             row = self._conn.execute(
-                "SELECT red, green FROM author_profiles WHERE profile_url = ? AND checked_at >= ?",
+                "SELECT signals FROM author_profiles WHERE profile_url = ? AND checked_at >= ?",
                 (profile_url, since),
             ).fetchone()
-        return {"red": json.loads(row["red"]), "green": json.loads(row["green"])} if row else None
+        return json.loads(row["signals"]) if row else None
 
-    def save_author_profile(self, profile_url: str, red: list[str], green: list[str]) -> None:
+    def save_author_profile(self, profile_url: str, signals: dict[str, Any]) -> None:
         with self._lock, self._conn:
             self._conn.execute(
-                "INSERT INTO author_profiles (profile_url, red, green, checked_at) VALUES (?, ?, ?, ?) "
-                "ON CONFLICT(profile_url) DO UPDATE SET red = excluded.red, green = excluded.green, "
+                "INSERT INTO author_profiles (profile_url, signals, checked_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(profile_url) DO UPDATE SET signals = excluded.signals, "
                 "checked_at = excluded.checked_at",
-                (profile_url, _json(red), _json(green), _now()),
+                (profile_url, json.dumps(signals), _now()),
             )
 
 

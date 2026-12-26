@@ -6,26 +6,55 @@
   const LOCKED_RE =
     /locked (?:his|her|their) profile|profile is locked|заблокував(?:ла)? свій профіль|закрив(?:ла)? свій профіль|закрыл(?:а)? свой профиль/i;
   const PAGE_RE = /(?:^|\n)\s*(?:Page|Сторінка|Страница)\s*·/i;
-  // "350 friends" (not "12 mutual friends": a word between number and "friends" does not match)
-  const FRIENDS_RE = /(\d[\d,.]*\s?[KkКк]?)\s*(?:friends|друз(?:ів|і|я|ей))(?![\w])/i;
-  const FOLLOWERS_RE = /(\d[\d,.]*\s?[KkКкMм]?)\s*(?:followers|підписник\w*|подписчик\w*)/i;
+  // "350 friends", "1 234 друзі", "1,2 тис. друзів". Not "12 mutual friends" (a word in between)
+  // and not "5 friends in common".
+  const COUNT = String.raw`(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d[\d,.]*(?:\s?(?:[KkКкMм](?![\p{L}])|тис\.?|тыс\.?|млн\.?))?)`;
+  const FRIENDS_RE = new RegExp(
+    String.raw`${COUNT}\s*(?:friends?|друз(?:ів|і|я|ей)|друг|друга)(?![\p{L}\p{N}_])(?!\s+(?:in common|requests?|спільн|общ))`,
+    "iu",
+  );
+  const FOLLOWERS_RE = new RegExp(String.raw`${COUNT}\s*(?:followers?|підписник|подписчик)`, "iu");
   const JOINED_RE =
-    /(?:joined facebook in|joined|member since|приєднал\w* до facebook|на facebook з|присоединил\w* к facebook)[^\d\n]{0,20}((?:19|20)\d{2})/i;
+    /(?:joined facebook|приєдна\p{L}*\s+до facebook|на facebook з|присоедин\p{L}*\s+к facebook|(?:^|\n)\s*joined)[^\d\n]{0,20}((?:19|20)\d{2})/iu;
   // The profile info block: "Intro" (old layout) or "Personal details" / "Education" / "Work" (new).
   const INTRO_HEADING_RE =
     /(?:^|\n)\s*(?:Intro|Personal details|Education|Work|Інформація|Коротко|Особисті дані|Особисті відомості|Освіта|Робота|Информация|Личные данные|Образование|Работа)\s*(?:\n|$)/i;
+  // No \b after the words: in JS it knows only Latin letters and never matches after "живе в".
   const INTRO_LINE_RE =
-    /^(?:lives in|from|works at|worked at|studied at|studies at|went to|goes to|married|in a relationship|single|engaged|живе в|з міста|родом з|працює|працював|навча\w*|живет в|из города|работает|работал|учил\w*|учится)\b/i;
+    /^(?:lives in|from|works (?:at|for)|worked (?:at|for)|works as|studied|studies|went to|goes to|married|in a relationship|single|engaged|owner|co-owner|founder|co-founder|director|managing director|manager|self-employed|живе в|мешкає|з міста|із міста|родом з|працює|працю\p{L}+|працював|працювала|навча\p{L}*|одружен\p{L}*|власни\p{L}*|директор|живет в|живёт в|из города|работает|работал\p{L}*|учил\p{L}*|учится|женат|замужем|владелец)(?![\p{L}\p{N}_])/iu;
+  // Where the info block ends: the lines below belong to posts, not to the profile.
+  const INTRO_END_RE = /^(?:Posts|Group posts|Filters|Дописи|Публікації|Публикации)$/i;
+  const INTRO_NOTHING_RE = /^(?:no .{0,40}to show|немає .{0,40}|нет .{0,40}|see all|edit|усі|все)$/i;
   // "Education" lists schools as plain lines: count the line right after the heading as an item.
   const EDUCATION_HEADING_RE = /^(?:Education|Освіта|Образование)$/i;
 
-  /** "1.2K" -> 1200, "1,234" -> 1234, "350" -> 350. */
+  /** "1.2K" -> 1200, "1,234" -> 1234, "1 234" -> 1234, "1,2 тис." -> 1200, "350" -> 350. */
   function parseCount(raw) {
     const text = String(raw).trim().toLowerCase().replace(/\s/g, "");
-    const multiplier = /[kк]$/.test(text) ? 1000 : /[mм]$/.test(text) ? 1000000 : 1;
-    const number = text.replace(/[kкmм]$/, "");
+    const multiplier = /(?:[kк]|тис\.?|тыс\.?)$/.test(text) ? 1000 : /(?:[mм]|млн\.?)$/.test(text) ? 1000000 : 1;
+    const number = text.replace(/(?:[kкmм]|тис\.?|тыс\.?|млн\.?)$/, "");
     const value = multiplier === 1 ? Number(number.replace(/[,.]/g, "")) : Number(number.replace(",", "."));
     return Number.isFinite(value) ? Math.round(value * multiplier) : null;
+  }
+
+  /**
+   * How many facts the info block holds; null = unknown (no block, or only lines this parser does
+   * not know). 0 means the block is really empty — a red sign, so it is never a guess.
+   */
+  function countIntroItems(body) {
+    const heading = body.match(INTRO_HEADING_RE);
+    if (!heading) return null;
+    const all = body.slice(heading.index).split("\n").map((line) => line.trim()).filter(Boolean);
+    const end = all.findIndex((line) => INTRO_END_RE.test(line));
+    const lines = end >= 0 ? all.slice(0, end) : all;
+    let items = lines.filter((line) => INTRO_LINE_RE.test(line)).length;
+    const educationAt = lines.findIndex((line) => EDUCATION_HEADING_RE.test(line));
+    if (educationAt >= 0 && lines[educationAt + 1] && !INTRO_LINE_RE.test(lines[educationAt + 1])) {
+      items += 1; // a school listed under "Education"
+    }
+    if (items) return items;
+    const unknown = lines.some((line) => !INTRO_HEADING_RE.test(line) && !INTRO_NOTHING_RE.test(line));
+    return unknown ? null : 0;
   }
 
   /** avatarHref: URL of the main profile picture, if found. */
@@ -40,20 +69,15 @@
 
   function extractProfileSignals(text, avatarHref) {
     const body = String(text ?? "");
-    if (!body.trim() || UNAVAILABLE_RE.test(body)) return { status: "unavailable" };
+    if (!body.trim()) return { status: "error" }; // not loaded: says nothing about the author
 
     const friends = body.match(FRIENDS_RE);
     const followers = body.match(FOLLOWERS_RE);
     const joined = body.match(JOINED_RE);
-    let introItems = null;
-    if (INTRO_HEADING_RE.test(body)) {
-      const lines = body.split("\n").map((line) => line.trim()).filter(Boolean);
-      introItems = lines.filter((line) => INTRO_LINE_RE.test(line)).length;
-      const educationAt = lines.findIndex((line) => EDUCATION_HEADING_RE.test(line));
-      if (educationAt >= 0 && lines[educationAt + 1] && !INTRO_LINE_RE.test(lines[educationAt + 1])) {
-        introItems += 1; // a school listed under "Education"
-      }
-    }
+    const introItems = countIntroItems(body);
+    // The same words stand inside a normal profile that shared a deleted post.
+    const isProfile = friends || followers || INTRO_HEADING_RE.test(body);
+    if (!isProfile && UNAVAILABLE_RE.test(body)) return { status: "unavailable" };
     return {
       status: "ok",
       has_photo: hasRealPhoto(avatarHref),

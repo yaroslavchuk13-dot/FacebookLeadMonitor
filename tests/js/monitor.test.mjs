@@ -109,6 +109,7 @@ Object.assign(timing, {
   renderWaitMaxMs: 0,
   emptyFeedRetryMs: 0,
   hiccupRetryMs: 0,
+  profileRetryMs: 0,
   queueGapMinMs: 0,
   queueGapMaxMs: 0,
   stepGapMinMs: 1000, // not slept: singleStep stops the loop after one step
@@ -467,6 +468,18 @@ test("a queued profile check is done instead of a group visit", async () => {
   fake.pageResult = okPage();
   await runTick(); // no more checks -> back to groups
   assert.equal(new URL(fake.navigations[1]).pathname, "/groups/aaa/");
+});
+
+test("a profile that renders late is read again", async () => {
+  fake.profileCheck = { id: 11, profile_url: PROFILE_URL };
+  let reads = 0;
+  fake.pageResult = () => {
+    reads += 1;
+    return { status: "ok", profile: { status: "ok", has_photo: null, friends: reads === 1 ? null : 300 } };
+  };
+  await runTick();
+  assert.equal(reads, 2);
+  assert.equal(fake.requests.find((r) => r.path === "/api/profile_result").body.profile.friends, 300);
 });
 
 test("checkpoint on a profile stops monitoring", async () => {
