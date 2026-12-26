@@ -32,6 +32,7 @@ class ScamRules:
     new_account_years: int = 1
     old_account_years: int = 3
     cache_days: int = 7
+    verdict_deadline_seconds: int = 120  # a verdict from the text if the profile is not opened by then
     check_timeout_minutes: int = 60
     prepayment: tuple[str, ...] = ("upfront fee", "admin fee", "registration fee", "передоплат")
     maybe_prepayment: tuple[str, ...] = ("upfront", "deposit")

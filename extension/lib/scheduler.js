@@ -14,14 +14,14 @@ export const NOTIFICATIONS_INTERVAL_MS = Number.POSITIVE_INFINITY;
 export const BACKUP_VISIT_MS = 60 * 60 * 1000;
 export const SEEN_NOTIFICATIONS_LIMIT = 500;
 
-// Author profile (scam check): done even while groups are overdue, but at most once this often.
-// Waiting for a moment when every group is fresh never comes with many groups: the check
-// expired after an hour and every lead got "profile not checked".
-export const PROFILE_CHECK_GAP_MS = 60 * 1000;
+// Author profile (scam check): right after the lead, before overdue groups — the customer waits for
+// the verdict (3 minutes at most). After this many in a row one group is visited, so a burst of
+// leads does not stop the monitoring.
+export const PROFILE_CHECKS_IN_A_ROW = 3;
 
 /** True if a profile check may go before the overdue groups now. */
-export function profileCheckAllowed(lastCheckAt, now = Date.now(), gapMs = PROFILE_CHECK_GAP_MS) {
-  return !Number.isFinite(lastCheckAt) || now - lastCheckAt >= gapMs;
+export function profileCheckAllowed(checksInARow, limit = PROFILE_CHECKS_IN_A_ROW) {
+  return (checksInARow ?? 0) < limit;
 }
 
 /**

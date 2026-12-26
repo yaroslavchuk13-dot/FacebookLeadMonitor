@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -15,7 +16,13 @@ from lead_monitor.filters.keywords import KeywordFile, KeywordMatch
 from lead_monitor.notifications.formatting import format_lead
 from lead_monitor.notifications.telegram import TelegramService
 from lead_monitor.scam.rules import ProfileSignals, ScamRules
-from lead_monitor.scam.service import MAX_PROFILE_ATTEMPTS, NOTE_NO_PROFILE_LINK, NOTE_PROFILE_NOT_CHECKED, ScamChecker
+from lead_monitor.scam.service import (
+    MAX_PROFILE_ATTEMPTS,
+    NOTE_NO_PROFILE_LINK,
+    NOTE_PROFILE_LATER,
+    NOTE_PROFILE_NOT_CHECKED,
+    ScamChecker,
+)
 from lead_monitor.server.extension_api import TOKEN_HEADER, create_app
 from lead_monitor.storage.database import Database, StoredPost
 
@@ -173,6 +180,40 @@ def test_expired_check_gets_verdict_without_profile(env) -> None:
     assert row["scam_red"] == [NOTE_PROFILE_NOT_CHECKED]
 
 
+def test_verdict_from_the_text_after_the_deadline_then_the_full_one(env) -> None:
+    checker, db, verdicts = env
+    lead = add_lead(db, make_post(1))
+    asyncio.run(checker.on_new_lead(lead))
+    asyncio.run(checker.expire())
+    assert db.get_lead(lead.id)["scam_level"] == "pending"  # there is still time
+
+    late = (datetime.now(UTC) - timedelta(seconds=checker.rules.verdict_deadline_seconds)).isoformat(timespec="seconds")
+    db._conn.execute("UPDATE profile_checks SET requested_at = ?", (late,))
+    asyncio.run(checker.expire())
+    asyncio.run(checker.expire())  # told once, not on every round
+    row = db.get_lead(lead.id)
+    assert (row["scam_level"], row["scam_red"]) == ("yellow", [NOTE_PROFILE_LATER])
+    assert verdicts == [lead.id]
+
+    # A lead without any verdict goes before this one; the profile then gives the full verdict.
+    other = "https://www.facebook.com/profile.php?id=43"
+    asyncio.run(checker.on_new_lead(add_lead(db, make_post(2, text="Fire stopper needed, E14", profile=other))))
+    task = asyncio.run(checker.next_task())
+    assert task["profile_url"] == other
+    asyncio.run(checker.complete(task["id"], GOOD_PROFILE))
+    asyncio.run(checker.complete(asyncio.run(checker.next_task())["id"], GOOD_PROFILE))
+    assert db.get_lead(lead.id)["scam_level"] == "green"
+
+
+def test_scam_text_is_red_at_once_without_opening_the_profile(env) -> None:
+    checker, db, verdicts = env
+    lead = add_lead(db, make_post(1, text="Fire stopper, London £25ph. Send £80 to secure your place"))
+    asyncio.run(checker.on_new_lead(lead))
+    assert db.get_lead(lead.id)["scam_level"] == "red"
+    assert verdicts == [lead.id]
+    assert asyncio.run(checker.next_task()) is None
+
+
 # --- message texts --------------------------------------------------------------------------
 
 
@@ -235,6 +276,29 @@ def test_telegram_message_is_edited_with_verdict(env, tmp_path: Path) -> None:
     assert len(bot.edited) == 1
     message_id, text = bot.edited[0]
     assert message_id == 501 and "🔴" in text
+
+
+def test_admin_copy_gets_the_verdict_too(env, tmp_path: Path) -> None:
+    checker, db, _ = env
+    bot, admin_bot = FakeBot(), FakeBot()
+    keywords = KeywordFile(tmp_path / "kw.txt")
+    telegram = TelegramService(bot, 1, db, MonitorState(), keywords, send_interval=0)
+    admin = TelegramService(admin_bot, 2, db, MonitorState(), keywords, send_interval=0, role="admin")
+    telegram.copy_leads_to = admin
+    checker.verdict_handlers += [telegram.notify_verdict, admin.notify_verdict]
+
+    async def scenario() -> None:
+        await checker.on_new_lead(add_lead(db, make_post(1)))
+        await telegram.deliver_once()
+        await admin.deliver_once()
+        await checker.complete((await checker.next_task())["id"], BAD_PROFILE)
+        await telegram.deliver_once()
+        await admin.deliver_once()
+
+    asyncio.run(scenario())
+    assert "Перевіряю автора" in admin_bot.sent[0]
+    assert [message_id for message_id, _ in admin_bot.edited] == [501]
+    assert "🔴" in admin_bot.edited[0][1]
 
 
 # --- API ----------------------------------------------------------------------------------------

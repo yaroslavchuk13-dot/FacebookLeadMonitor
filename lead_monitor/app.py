@@ -118,7 +118,9 @@ async def run(settings: Settings) -> None:
     alerts = admin or telegram
 
     scam_rules = ScamRules.load(BASE_DIR / "config" / "scam_rules.toml")
-    scam = ScamChecker(database, scam_rules, [telegram.notify_verdict] if telegram else [])
+    # The admin bot's copies of leads get the verdict too, not only the customer's messages.
+    verdict_handlers = [s.notify_verdict for s in (telegram, telegram and telegram.copy_leads_to) if s]
+    scam = ScamChecker(database, scam_rules, verdict_handlers)
     # Order matters: the scam check runs first, so a ready verdict goes into the first message.
     handlers = [log_lead, scam.on_new_lead] + ([telegram.notify_lead] if telegram else [])
     processor = PostProcessor(

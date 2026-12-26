@@ -83,6 +83,7 @@ class TelegramService:
         # Customer's bot: every lead it sent is copied to this service (the admin bot), if set.
         self.copy_leads_to: TelegramService | None = None
         self._copies: deque[dict[str, Any]] = deque()  # admin bot: copies of sent leads, in order
+        self._copy_message_ids: dict[int, int] = {}  # admin bot: lead id -> its message in this chat
 
     # --- inputs from the pipeline / server ---------------------------------------------
 
@@ -126,15 +127,19 @@ class TelegramService:
             sent += 1
 
         while self._copies:
-            ok, _message = await self._post_lead(self._copies[0])
+            # Read again: the verdict may have come since the customer's message was sent.
+            copy = await asyncio.to_thread(self.database.get_lead, self._copies[0]["id"]) or self._copies[0]
+            ok, message = await self._post_lead(copy)
             if ok is None:  # network problem: keep the copy (and the order) for the next round
                 self.last_round_failed = True
                 return sent
             self._copies.popleft()
             sent += int(ok)
+            if ok:
+                self._copy_message_ids[copy["id"]] = message.message_id
 
         if self.role != "leads":
-            return sent  # the admin bot sends no leads of its own, only the copies above
+            return sent + await self._deliver_edits()  # no leads of its own, only the copies above
 
         leads = await asyncio.to_thread(self.database.pending_leads)
         for lead in leads:
@@ -143,13 +148,20 @@ class TelegramService:
                 self.last_round_failed = True
                 return sent
             sent += 1
+        return sent + await self._deliver_edits()
 
+    async def _deliver_edits(self) -> int:
+        """Puts new verdicts into the messages already sent to this chat."""
+        sent = 0
         for post_id in sorted(self._edits):
             lead = await asyncio.to_thread(self.database.get_lead, post_id)
-            if lead is None or not lead.get("telegram_message_id"):
+            message_id = lead and (
+                lead.get("telegram_message_id") if self.role == "leads" else self._copy_message_ids.get(post_id)
+            )
+            if not message_id:
                 self._edits.discard(post_id)  # not sent yet: it will be sent with the verdict
                 continue
-            if await self._edit_lead(lead) is None:
+            if await self._edit_lead(lead, message_id) is None:
                 self.last_round_failed = True
                 return sent
             self._edits.discard(post_id)
@@ -160,13 +172,13 @@ class TelegramService:
         location = self.keywords.get().found_in_group(lead["text"], "location")
         return format_lead(lead, location=location)
 
-    async def _edit_lead(self, lead: dict[str, Any]) -> bool | None:
+    async def _edit_lead(self, lead: dict[str, Any], message_id: int) -> bool | None:
         try:
             result = await self._call(
                 lambda: self.bot.edit_message_text(
                     text=self._format(lead),
                     chat_id=self.chat_id,
-                    message_id=lead["telegram_message_id"],
+                    message_id=message_id,
                     reply_markup=_lead_markup(lead),
                 )
             )

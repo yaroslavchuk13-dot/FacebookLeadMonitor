@@ -21,7 +21,6 @@ import {
   pickBackupGroup,
   pickNextGroup,
   postedAfter,
-  PROFILE_CHECK_GAP_MS,
   profileCheckAllowed,
   rememberPosts,
   queueFromNotifications,
@@ -70,8 +69,8 @@ export const timing = {
   maxQueuePerTick: 3, // groups with new posts visited in one step (keeps the step short)
   queueGapMinMs: 3000, // short pause between those visits
   queueGapMaxMs: 6000,
-  profileRetryMs: 3000, // the profile header may render late: read the page again after this long
-  profileCheckGapMs: PROFILE_CHECK_GAP_MS, // a profile check goes before overdue groups this rarely
+  profileRetryMs: 2000, // the profile header may render late: read the page again after this long
+  profileLoadTimeoutMs: 20000, // a heavy profile must not hold the verdict for 45 s
 };
 const STOP_STATES = new Set(["checkpoint", "login_required"]);
 
@@ -184,10 +183,10 @@ export async function resumeIfRunning() {
 
 /**
  * One step of the continuous loop. Priorities:
- *   1. author profile for the scam check — at most one per PROFILE_CHECK_GAP_MS (1 min), so with
- *      many groups (always some overdue) the check is still done within minutes, not expired
+ *   1. author profile for the scam check, right after the lead — at most PROFILE_CHECKS_IN_A_ROW,
+ *      then one group, so a burst of leads does not stop the monitoring
  *   2. a group not checked for GROUP_TARGET_MS (2.5 min) — the oldest first (never visited first)
- *   3. author profile again, without the 1-minute limit, when all groups are fresh
+ *   3. author profile again, without that limit, when all groups are fresh
  *   4. otherwise the group checked longest ago — the loop never idles
  * Facebook notifications are used only if enabled (NOTIFICATIONS_INTERVAL_MS), off by default.
  * Returns the pause before the next step in ms, or undefined for the normal short pause.
@@ -217,7 +216,7 @@ async function tick() {
     await drainQueue(settings);
     return undefined;
   }
-  if (control.profileCheck && profileCheckAllowed(monitor.lastProfileCheckAt, now, timing.profileCheckGapMs)) {
+  if (control.profileCheck && profileCheckAllowed(monitor.profileChecksInARow)) {
     await checkProfile(settings, monitor, control.profileCheck);
     return undefined;
   }
@@ -304,7 +303,9 @@ async function drainQueue(settings) {
 async function visitAndDeliver(settings, monitor, groupId) {
   // After a break (night, PC off) the first visit scrolls deeper to catch up.
   const deep = needsDeepScan(monitor.groupLastVisit?.[groupId]);
-  await updateMonitor({ currentVisit: { groupId, startedAt: Date.now(), deep }, nextRunAt: null });
+  await updateMonitor({
+    currentVisit: { groupId, startedAt: Date.now(), deep }, nextRunAt: null, profileChecksInARow: 0,
+  });
   // Catch-up: the group's share of 10 minutes minus the time to open the page.
   const budget = deep
     ? Math.max(timing.minParseBudgetMs, catchUpBudgetMs(settings.groupIds.length) - timing.pageOverheadMs)
@@ -447,7 +448,7 @@ async function checkProfile(settings, monitor, check) {
   await updateMonitor({
     currentVisit: { groupId: "профіль автора", startedAt: Date.now() },
     nextRunAt: null,
-    lastProfileCheckAt: Date.now(),
+    profileChecksInARow: (monitor.profileChecksInARow ?? 0) + 1,
   });
   const visit = await visitProfile(check.profile_url, monitor.tabId);
 
@@ -589,10 +590,11 @@ async function visitNotifications(tabId) {
 
 const PROFILE_READS = 3;
 
-/** False while the page shows no facts about the account yet (or it hides all of them). */
+/** False while the header or the info block is not on the page yet (or the author hides it). */
 function profileLoaded(profile) {
-  if (profile.status === "unavailable" || profile.is_page || profile.is_locked) return true;
-  return [profile.friends, profile.followers, profile.intro_items].some((fact) => fact != null);
+  if (profile.status === "unavailable") return true;
+  const header = profile.friends != null || profile.followers != null;
+  return header && (profile.is_page || profile.is_locked || profile.intro_items != null);
 }
 
 /** Opens a profile in the monitor tab. Returns { status, tabId, profile?, error? }. */
@@ -600,7 +602,8 @@ async function visitProfile(profileUrl, tabId) {
   let tab;
   try {
     tab = await ensureTab(tabId);
-    await navigateAndWait(tab.id, profileUrl);
+    // The name is enough to start: profiles full of videos report "complete" very late or never.
+    await navigateAndWait(tab.id, profileUrl, "h1", timing.profileLoadTimeoutMs);
     await sleep(randomBetween(timing.renderWaitMinMs, timing.renderWaitMaxMs));
     const target = { tabId: tab.id };
     await chrome.scripting.executeScript({ target, files: PROFILE_SCRIPTS });
@@ -641,7 +644,7 @@ async function ensureTab(tabId) {
  * Ready = Chrome says "complete", or the new page's DOM is parsed and readySelector is on it
  * (or it is a login/checkpoint page). At the timeout a parsed new page is still accepted.
  */
-function navigateAndWait(tabId, url, readySelector = null) {
+function navigateAndWait(tabId, url, readySelector = null, timeoutMs = timing.pageLoadTimeoutMs) {
   const since = Date.now();
   return new Promise((resolve, reject) => {
     let finished = false;
@@ -657,10 +660,10 @@ function navigateAndWait(tabId, url, readySelector = null) {
 
     const timer = setTimeout(async () => {
       const parsed = await isPageReady(tabId, since, null);
-      finish(parsed ? null : new Error(`сторінка не завантажилась за ${timing.pageLoadTimeoutMs / 1000} с`));
-    }, timing.pageLoadTimeoutMs);
+      finish(parsed ? null : new Error(`сторінка не завантажилась за ${timeoutMs / 1000} с`));
+    }, timeoutMs);
 
-    // Without a selector (notifications, profiles) wait for "complete" as before.
+    // Without a selector (notifications) wait for "complete" as before.
     const poll = readySelector
       ? setInterval(async () => {
           if (await isPageReady(tabId, since, readySelector)) finish();

@@ -1,12 +1,14 @@
 """Scam check workflow.
 
 1. New lead -> signs from the post text and author name are computed at once.
-2. Anonymous author -> verdict right away. Author checked recently -> cached profile signs.
+2. Anonymous author or a scam text -> verdict right away. Author checked recently -> cached profile signs.
 3. Otherwise a profile check is queued; the extension opens the profile on its next cycle
    and sends back numbers/flags (POST /api/profile_result). A profile that did not open is tried
    again, up to MAX_PROFILE_ATTEMPTS times.
 4. Verdict is saved and handlers are notified (Telegram edits the lead message).
-5. Checks not done within check_timeout_minutes get a verdict without the profile.
+5. No profile within verdict_deadline_seconds -> a verdict from the text is shown meanwhile, and
+   the profile, once opened, makes it more exact.
+6. Checks not done within check_timeout_minutes get a verdict without the profile.
 """
 
 import asyncio
@@ -37,7 +39,8 @@ NOTE_PROFILE_NOT_CHECKED = NOTE_PREFIX + "Профіль автора не пе�
 NOTE_PROFILE_FAILED = NOTE_PREFIX + "Профіль автора не вдалося відкрити"
 NOTE_NO_PROFILE_LINK = NOTE_PREFIX + "Не вдалося прочитати посилання на профіль автора"
 MAX_PROFILE_ATTEMPTS = 3
-EXPIRY_CHECK_SECONDS = 5 * 60
+NOTE_PROFILE_LATER = NOTE_PREFIX + "Профіль автора ще не перевірено — висновок лише за текстом, уточню"
+EXPIRY_CHECK_SECONDS = 10
 
 
 class ScamChecker:
@@ -50,6 +53,7 @@ class ScamChecker:
         self.database = database
         self.rules = rules
         self.verdict_handlers = verdict_handlers if verdict_handlers is not None else []
+        self._lock = asyncio.Lock()  # a late "text only" verdict must not overwrite the full one
 
     # --- pipeline -----------------------------------------------------------------------------
 
@@ -57,7 +61,8 @@ class ScamChecker:
         """Lead handler: must run before the Telegram notifier, so a ready verdict is sent at once."""
         post = lead.post
         base = self._base_signs(post.text, post.author_name, post.author_profile_url)
-        if not post.author_profile_url:
+        if not post.author_profile_url or verdict(base, self.rules, False) is ScamLevel.RED:
+            # Nothing to open, or no profile can change it: asking for money is scam from anyone.
             await self._finish(lead.id, base, profile_checked=False)
             return
         cached = await asyncio.to_thread(
@@ -81,6 +86,10 @@ class ScamChecker:
 
     async def complete(self, check_id: int, profile: ProfileSignals) -> bool:
         """Result from the extension. Returns False for an unknown or already closed check."""
+        async with self._lock:
+            return await self._complete(check_id, profile)
+
+    async def _complete(self, check_id: int, profile: ProfileSignals) -> bool:
         check = await asyncio.to_thread(self.database.get_profile_check, check_id)
         if check is None or check["status"] != "pending":
             return False
@@ -106,6 +115,10 @@ class ScamChecker:
         return True
 
     async def expire(self) -> int:
+        async with self._lock:
+            return await self._expire()
+
+    async def _expire(self) -> int:
         post_ids = await asyncio.to_thread(
             self.database.expire_profile_checks, self.rules.check_timeout_minutes
         )
@@ -113,6 +126,11 @@ class ScamChecker:
             await self._finish_from_db(post_id, Signs(red=[NOTE_PROFILE_NOT_CHECKED]), profile_checked=False)
         if post_ids:
             log.info("%d profile check(s) expired — verdict without the profile", len(post_ids))
+        waiting = await asyncio.to_thread(
+            self.database.leads_waiting_for_verdict, self.rules.verdict_deadline_seconds
+        )
+        for post_id in waiting:
+            await self._finish_from_db(post_id, Signs(red=[NOTE_PROFILE_LATER]), profile_checked=False)
         return len(post_ids)
 
     async def run_expiry(self) -> None:

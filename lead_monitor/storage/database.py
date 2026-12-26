@@ -365,8 +365,9 @@ class Database:
     def next_profile_check(self) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT id, post_id, profile_url FROM profile_checks WHERE status = 'pending' "
-                "ORDER BY attempts, id LIMIT 1"
+                # Leads still without any verdict go first, then the ones to be made more exact.
+                "SELECT c.id, c.post_id, c.profile_url FROM profile_checks c JOIN posts p ON p.id = c.post_id "
+                "WHERE c.status = 'pending' ORDER BY p.scam_level = 'pending' DESC, c.attempts, c.id LIMIT 1"
             ).fetchone()
         return dict(row) if row else None
 
@@ -403,6 +404,17 @@ class Database:
                 (status, _now(), profile_url),
             )
         return [r["post_id"] for r in rows]
+
+    def leads_waiting_for_verdict(self, older_than_seconds: int) -> list[int]:
+        """Leads without any verdict for too long; their profile checks stay in the queue."""
+        since = (datetime.now(UTC) - timedelta(seconds=older_than_seconds)).isoformat(timespec="seconds")
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT p.id FROM posts p JOIN profile_checks c ON c.post_id = p.id "
+                "WHERE c.status = 'pending' AND p.scam_level = 'pending' AND c.requested_at <= ?",
+                (since,),
+            ).fetchall()
+        return [r["id"] for r in rows]
 
     def expire_profile_checks(self, older_than_minutes: int) -> list[int]:
         """Pending checks the extension did not do in time; returns their post ids."""
