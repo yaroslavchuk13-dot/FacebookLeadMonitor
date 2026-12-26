@@ -30,6 +30,8 @@ def main() -> int:
             print(
                 f"\n#{lead['id']}  {lead['saved_at']}  [{lead['group_name'] or lead['group_id']}]\n"
                 f"  Автор: {lead['author_name'] or '(анонімно)'}  |  ключові: {keywords}\n"
+                f"  Скам: {lead['scam_level'] or '—'}  |  проти: {'; '.join(lead['scam_red']) or '—'}"
+                f"  |  за: {'; '.join(lead['scam_green']) or '—'}\n"
                 f"  {text[:200]}{'…' if len(text) > 200 else ''}\n"
                 f"  {lead['post_url']}"
             )

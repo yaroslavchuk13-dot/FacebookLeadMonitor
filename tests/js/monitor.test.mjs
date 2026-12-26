@@ -109,6 +109,7 @@ Object.assign(timing, {
   renderWaitMaxMs: 0,
   emptyFeedRetryMs: 0,
   hiccupRetryMs: 0,
+  profileRetryMs: 0,
   queueGapMinMs: 0,
   queueGapMaxMs: 0,
   stepGapMinMs: 1000, // not slept: singleStep stops the loop after one step
@@ -185,34 +186,32 @@ test("continuous round: groups one after another, the same tab is reused", async
   assert.equal(fake.tabs.size, 1);
 });
 
-test("right after a profile check, an overdue group goes before the next one", async () => {
+test("a burst of leads: profiles go first, but every 4th step is a group", async () => {
   const now = Date.now();
-  fake.store.monitor.groupLastVisit = { aaa: now - 10_000, bbb: now - 200_000 };
-  fake.store.monitor.lastProfileCheckAt = now - 20_000; // one was done 20 s ago
-  fake.profileCheck = { id: 3, profile_url: "https://www.facebook.com/profile.php?id=42" };
-  fake.pageResult = okPage(post(1));
-  await runTick();
-  assert.equal(new URL(fake.navigations[0]).pathname, "/groups/bbb/");
-});
-
-test("many groups, always some overdue: a profile check is not starved (once a minute)", async () => {
-  const now = Date.now();
-  fake.store.settings.groupIds = ["g1", "g2", "g3", "g4", "g5", "g6", "g7", "g8", "g9", "g10", "g11", "g12"];
+  fake.store.settings.groupIds = Array.from({ length: 12 }, (_, i) => `g${i + 1}`);
   fake.store.monitor.groupLastVisit = Object.fromEntries(
     fake.store.settings.groupIds.map((id) => [id, now - 200_000]), // every group is overdue
   );
-  fake.profileCheck = { id: 4, profile_url: "https://www.facebook.com/profile.php?id=42" };
-  fake.pageResult = { status: "ok", profile: { status: "ok", friends: 300 } };
-  await runTick();
-  assert.deepEqual(fake.navigations, ["https://www.facebook.com/profile.php?id=42"]);
-  assert.equal(fake.requests.find((r) => r.path === "/api/profile_result").body.check_id, 4);
-  assert.ok(monitor().lastProfileCheckAt >= now);
+  for (let i = 1; i <= 5; i += 1) {
+    fake.profileCheck = { id: i, profile_url: `https://www.facebook.com/profile.php?id=${i}` };
+    fake.pageResult = i === 4 ? okPage() : { status: "ok", profile: { status: "ok", friends: 300, intro_items: 2 } };
+    await runTick();
+  }
+  assert.deepEqual(
+    fake.navigations.map((u) => new URL(u).pathname),
+    ["/profile.php", "/profile.php", "/profile.php", "/groups/g1/", "/profile.php"],
+  );
+});
 
-  // The next check waits a minute: the overdue groups go first meanwhile.
-  fake.profileCheck = { id: 5, profile_url: "https://www.facebook.com/profile.php?id=43" };
-  fake.pageResult = okPage();
+test("a heavy profile that never reports 'complete' is read once its name is there", async () => {
+  fake.sendsComplete = false;
+  Object.assign(timing, { readyPollMs: 5 });
+  fake.profileCheck = { id: 12, profile_url: "https://www.facebook.com/profile.php?id=42" };
+  fake.pageResult = { status: "ok", profile: { status: "ok", friends: 300, intro_items: 2 } };
+  const started = Date.now();
   await runTick();
-  assert.equal(new URL(fake.navigations[1]).pathname, "/groups/g1/");
+  assert.ok(Date.now() - started < 1000, "does not wait for the timeout");
+  assert.equal(fake.requests.find((r) => r.path === "/api/profile_result").body.profile.friends, 300);
 });
 
 test("a closed monitor tab is reopened", async () => {
@@ -467,6 +466,18 @@ test("a queued profile check is done instead of a group visit", async () => {
   fake.pageResult = okPage();
   await runTick(); // no more checks -> back to groups
   assert.equal(new URL(fake.navigations[1]).pathname, "/groups/aaa/");
+});
+
+test("a profile that renders late is read again", async () => {
+  fake.profileCheck = { id: 11, profile_url: PROFILE_URL };
+  let reads = 0;
+  fake.pageResult = () => {
+    reads += 1;
+    return { status: "ok", profile: { status: "ok", has_photo: null, friends: 300, intro_items: reads === 1 ? null : 2 } };
+  };
+  await runTick();
+  assert.equal(reads, 2);
+  assert.equal(fake.requests.find((r) => r.path === "/api/profile_result").body.profile.intro_items, 2);
 });
 
 test("checkpoint on a profile stops monitoring", async () => {

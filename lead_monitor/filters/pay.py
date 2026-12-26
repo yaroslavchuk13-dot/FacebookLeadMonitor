@@ -104,24 +104,28 @@ HOURLY_MAX = 40  # "£60" without a unit is a day rate: nobody pays £60 an hour
 DAILY_MAX = 2000  # "£60,000" without a unit is a yearly salary
 
 
+def pay_per_day(pay: Pay, text: str) -> float | None:
+    """One pay amount per working day (the top of a range); None for prices per m²."""
+    top = pay.amount_to or pay.amount
+    unit = pay.unit or ("hour" if top < HOURLY_MAX else "day" if top <= DAILY_MAX else "year")
+    if unit == "hour":
+        return top * (shift_hours(text) or DEFAULT_DAY_HOURS)
+    if unit == "day":
+        return top
+    if unit == "week":
+        return top / WEEK_DAYS
+    if unit == "year":
+        return top / YEAR_DAYS
+    return None
+
+
 def day_rate(text: str) -> float | None:
     """The best pay of the post per working day, or None if the post gives no usable pay.
 
     "£25 per hour" -> 200 (8-hour day, or the hours the post states), "£1000 a week" -> 200,
     "£60" (no unit) -> 60. Prices per m² say nothing about the day and are ignored.
     """
-    rates: list[float] = []
-    for pay in extract_pay(text):
-        top = pay.amount_to or pay.amount
-        unit = pay.unit or ("hour" if top < HOURLY_MAX else "day" if top <= DAILY_MAX else "year")
-        if unit == "hour":
-            rates.append(top * (shift_hours(text) or DEFAULT_DAY_HOURS))
-        elif unit == "day":
-            rates.append(top)
-        elif unit == "week":
-            rates.append(top / WEEK_DAYS)
-        elif unit == "year":
-            rates.append(top / YEAR_DAYS)
+    rates = [rate for pay in extract_pay(text) if (rate := pay_per_day(pay, text)) is not None]
     return max(rates) if rates else None
 
 
