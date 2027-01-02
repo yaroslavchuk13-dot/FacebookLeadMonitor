@@ -1,6 +1,7 @@
 """Tests for Telegram formatting and delivery (no network: the bot is a fake)."""
 
 import asyncio
+import re
 import time
 from datetime import UTC, datetime
 from collections.abc import Iterator
@@ -14,13 +15,13 @@ from aiogram.exceptions import TelegramBadRequest
 
 from lead_monitor.core.models import ExtensionAlert, FacebookPost
 from lead_monitor.core.state import MonitorState
-from lead_monitor.filters.job_details import mobile_phone
 from lead_monitor.filters.keywords import KeywordFile, KeywordMatch
 from lead_monitor.notifications import telegram as telegram_module
 from lead_monitor.notifications.formatting import (
     MAX_TEXT_CHARS,
     format_alert,
     format_lead,
+    format_report,
     format_status,
     lead_button_text,
     lead_title,
@@ -391,22 +392,14 @@ def buttons(lead: dict[str, Any], **kwargs: Any) -> list[list[Any]]:
 
 
 def test_lead_buttons() -> None:
-    lead = {**LEAD, "text": "Fire stopper needed, call +44 (0) 7700 900194"}
-    links, phone, marks = buttons(lead)
+    lead = {**LEAD, "text": "Fire stopper needed, jobs@mka-ltd.com, call +44 (0) 7700 900194"}
+    links, (phone, report) = buttons(lead, with_report=True)
     assert [b.text for b in links] == ["🔗 Відкрити допис", "👤 Автор"]
-    assert phone[0].url == "https://wa.me/447700900194"
-    assert phone[1].copy_text.text == "+44 (0) 7700 900194"
-    assert [b.callback_data for b in marks] == ["mark:1:contacted", "mark:1:skipped", "mark:1:scam"]
-    assert len(buttons(lead, with_marks=False)) == 2
-    anonymous = {**LEAD, "author_profile_url": None, "text": "Call 01708 206540"}  # a landline: no WhatsApp
-    assert [len(row) for row in buttons(anonymous)] == [1, 3]
-
-
-def test_whatsapp_number_formats() -> None:
-    for text in ["07700 900194", "+447700900194", "+44 7700 900194", "07700-900-194"]:
-        assert mobile_phone(f"Call {text}")[1] == "447700900194", text
-    for text in ["07012 345 678", "020 7946 0123", "jobs@mka-ltd.com", "dm me"]:
-        assert mobile_phone(text) is None, text
+    assert phone.copy_text.text == "+44 (0) 7700 900194"
+    assert report.callback_data == "report:1:menu"
+    assert len(buttons(lead)) == 2
+    anonymous = {**LEAD, "author_profile_url": None, "text": "dm me"}
+    assert [len(row) for row in buttons(anonymous)] == [1]
 
 
 def feed(svc: TelegramService, chat_id: int, **event: Any) -> list[Any]:
@@ -421,6 +414,8 @@ def feed(svc: TelegramService, chat_id: int, **event: Any) -> list[Any]:
     chat = {"id": chat_id, "type": "private"}
     user = {"id": 5, "is_bot": False, "first_name": "V"}
     message = {"message_id": 1, "date": 0, "chat": chat, "from": user, "text": event.get("text", "x")}
+    if "reply_to" in event:
+        message["reply_to_message"] = {"message_id": 2, "date": 0, "chat": chat, "text": event["reply_to"]}
     if "data" in event:
         update = {"callback_query": {"id": "1", "from": user, "chat_instance": "1", "data": event["data"], "message": message}}
     else:
@@ -438,40 +433,14 @@ def feed(svc: TelegramService, chat_id: int, **event: Any) -> list[Any]:
 
 
 def test_menu_buttons_work_like_commands(service) -> None:
-    svc, _bot, db = service
-    assert "Лідів ще немає" in feed(svc, CHAT_ID, text="🔥 Останні ліди")[0].text
-    add_lead(db, 1)
-    [answer] = feed(svc, CHAT_ID, text="/leads")
-    assert "lead text 1" in answer.text and answer.reply_markup is telegram_module.MENU
-    assert "📊 <b>Статус</b>" in feed(svc, CHAT_ID, text="📊 Статус")[0].text
+    svc, _bot, _db = service
+    [answer] = feed(svc, CHAT_ID, text="📊 Статус")
+    assert "📊 <b>Статус</b>" in answer.text and answer.reply_markup is telegram_module.MENU
     feed(svc, CHAT_ID, text="⏸ Пауза")
     assert svc.state.paused
-    feed(svc, CHAT_ID, text="▶️ Продовжити")
+    feed(svc, CHAT_ID, text="▶️ Старт")
     assert not svc.state.paused
     assert feed(svc, 999, text="⏸ Пауза") == [] and not svc.state.paused  # a stranger
-
-
-def test_mark_button_saves_and_removes_the_mark(service) -> None:
-    svc, bot, db = service
-    add_lead(db, 1)
-    edited: list[dict[str, Any]] = []
-
-    async def edit(**kwargs: Any) -> bool:
-        edited.append(kwargs)
-        return True
-
-    bot.edit_message_text = edit
-    asyncio.run(svc.deliver_once())
-    assert feed(svc, 999, data="mark:1:scam")[0].text is None  # a stranger changes nothing
-    assert db.get_lead(1)["mark"] is None
-    assert feed(svc, CHAT_ID, data="mark:1:contacted")[0].text == "✅ Написав"
-    asyncio.run(svc.deliver_once())
-    assert edited[0]["text"].startswith("✅ <b>Ви вже написали</b>")
-    assert edited[0]["reply_markup"].inline_keyboard[-1][0].text == "• ✅ Написав •"
-    assert feed(svc, CHAT_ID, data="mark:1:contacted")[0].text == "Позначку знято"
-    assert db.get_lead(1)["mark"] is None
-    for broken in ["mark:1:nope", "mark:x:scam", "mark:1"]:
-        assert feed(svc, CHAT_ID, data=broken)[0].text == "Ця кнопка вже не працює"
 
 
 def test_profile_texts_fit_telegram_limits_and_failures_are_harmless(service) -> None:
@@ -479,3 +448,42 @@ def test_profile_texts_fit_telegram_limits_and_failures_are_harmless(service) ->
     assert len(telegram_module.BOT_DESCRIPTION) <= 512
     assert len(telegram_module.BOT_SHORT_DESCRIPTION) <= 120
     asyncio.run(svc.setup_profile())  # the fake bot has no such methods: only a warning
+
+
+def test_problem_report_goes_to_the_admin_bot(service, tmp_path: Path) -> None:
+    svc, bot, db = service
+    admin_bot = FakeBot()
+    admin = TelegramService(admin_bot, 222, db, MonitorState(), svc.keywords, send_interval=0, role="admin")
+    add_lead(db, 1)
+    lead = db.get_lead(1)
+    assert len(svc._markup(lead).inline_keyboard) == 1  # no admin bot: nobody to report to
+    svc.report_to = admin
+    assert svc._markup(lead).inline_keyboard[-1][-1].callback_data == "report:1:menu"
+    assert len(admin._markup(lead).inline_keyboard) == 1  # the admin's copy: links only
+
+    _answer, opened = feed(svc, CHAT_ID, data="report:1:menu")
+    assert [b.text for row in opened.reply_markup.inline_keyboard for b in row] == [
+        "Це не вакансія", "Довгий пошук (понад 5 хв)", "Помилка зі скамом", "✍️ Інше", "← Назад",
+    ]
+    answer, closed = feed(svc, CHAT_ID, data="report:1:notjob")
+    assert "Надіслано" in answer.text and closed.reply_markup == svc._markup(lead)
+
+    *_rest, question = feed(svc, CHAT_ID, data="report:1:other")
+    assert question.text == telegram_module.REPORT_QUESTION.format(1)
+    feed(svc, CHAT_ID, reply_to=question.text, text="оплата <інша>")
+    feed(svc, CHAT_ID, text="просто текст")  # not a reply: nothing is sent
+    feed(svc, 999, data="report:1:notjob")  # strangers
+    feed(svc, 999, reply_to=question.text, text="spam")
+    assert feed(svc, CHAT_ID, data="report:77:notjob")[0].text == "Ця кнопка вже не працює"
+
+    asyncio.run(admin.deliver_once())
+    assert len(admin_bot.sent) == 2 and bot.sent == []
+    first, second = (m["text"] for m in admin_bot.sent)
+    assert "Проблема з лідом #1" in first and "Це не вакансія" in first and "/posts/1/" in first
+    assert "Опубліковано" in first and "Знайдено" in first
+    assert "оплата &lt;інша&gt;" in second
+
+
+def test_report_fits_telegram_limit() -> None:
+    lead = {**LEAD, "text": "&" * 5000, "scam_level": "red", "scam_red": ["&" * 900]}
+    assert len(re.sub(r"&\w+;", "&", format_report(lead, "&" * 5000))) < 4096

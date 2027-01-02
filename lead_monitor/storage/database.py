@@ -108,17 +108,13 @@ MIGRATIONS: list[str] = [
     );
     ALTER TABLE profile_checks ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
     """,
-    # 9: what the customer decided about the lead (buttons under the message).
-    """
-    ALTER TABLE posts ADD COLUMN mark TEXT;  -- contacted | skipped | scam
-    """,
 ]
 
 # Columns returned for a lead (Telegram notifier, statistics).
 LEAD_COLUMNS = (
     "id, saved_at, group_id, group_name, author_name, author_profile_url, post_url, text, "
     "matched_keywords, telegram_message_id, scam_level, scam_red, scam_green, posted_at, "
-    "posted_after, mark"
+    "posted_after"
 )
 
 
@@ -341,16 +337,6 @@ class Database:
                 "UPDATE posts SET notified_at = ?, telegram_message_id = ? WHERE id = ?",
                 (_now(), message_id, post_id),
             )
-
-    def toggle_mark(self, post_id: int, mark: str) -> str | None:
-        """Sets the customer's mark of a lead; the same mark again removes it. Returns the new mark."""
-        with self._lock, self._conn:
-            self._conn.execute(
-                "UPDATE posts SET mark = CASE WHEN mark = ? THEN NULL ELSE ? END WHERE id = ?",
-                (mark, mark, post_id),
-            )
-            row = self._conn.execute("SELECT mark FROM posts WHERE id = ?", (post_id,)).fetchone()
-        return row["mark"] if row else None
 
     # --- scam check -----------------------------------------------------------------------
 

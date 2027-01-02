@@ -1,11 +1,11 @@
-"""Telegram bots: deliver leads and alerts, answer /leads /status /pause /resume (also as buttons).
+"""Telegram bots: deliver leads and alerts, answer /status /pause /resume (also as buttons).
 
 Two roles, each a TelegramService with its own bot token and chat:
 - the customer's bot ("leads"): new leads; also alerts when there is no admin bot;
 - the admin (tech support) bot ("admin"): errors, "extension is silent", start / stop, and a copy
   of every lead once the customer's bot has sent it (copy_leads_to).
-Only the customer marks leads (contacted / skipped / scam); the admin's copy shows the mark.
-Both answer /leads /status /pause /resume; the pause is shared (one MonitorState).
+Under a lead the customer can report a problem: it goes to the admin bot (report_to).
+Both answer /status /pause /resume; the pause is shared (one MonitorState).
 
 Leads are delivered from the database (posts with notified_at IS NULL), so nothing is lost
 when Telegram is unreachable, and messages are spaced to respect Telegram rate limits.
@@ -13,6 +13,7 @@ when Telegram is unreachable, and messages are spaced to respect Telegram rate l
 
 import asyncio
 import logging
+import re
 from collections import deque
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -26,6 +27,7 @@ from aiogram.types import (
     BotCommand,
     CallbackQuery,
     CopyTextButton,
+    ForceReply,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
@@ -35,7 +37,7 @@ from aiogram.types import (
 
 from lead_monitor.core.models import ExtensionAlert
 from lead_monitor.core.state import MonitorState
-from lead_monitor.filters.job_details import mobile_phone
+from lead_monitor.filters.job_details import find_phone
 from lead_monitor.filters.keywords import KeywordFile
 from lead_monitor.notifications.formatting import (
     ADMIN_HELP_TEXT,
@@ -43,14 +45,13 @@ from lead_monitor.notifications.formatting import (
     BOT_DESCRIPTION,
     BOT_SHORT_DESCRIPTION,
     HELP_TEXT,
-    MARKS,
-    MENU_LEADS,
     MENU_PAUSE,
     MENU_RESUME,
     MENU_STATUS,
     format_alert,
     format_lead,
-    format_recent,
+    format_report,
+    REPORT_REASONS,
     format_status,
     lead_button_text,
 )
@@ -65,40 +66,43 @@ SILENCE_ALERT_SECONDS = 10 * 60  # extension silent this long while monitoring -
 SILENCE_CHECK_SECONDS = 60
 
 
-RECENT_LEADS = 5
-MARK_PREFIX = "mark:"  # callback data: "mark:<lead id>:<mark>"
+REPORT_PREFIX = "report:"  # callback data: "report:<lead id>:<menu | back | other | a key of REPORT_REASONS>"
+# The question about "other" carries the lead number: the reply works even after a restart.
+REPORT_QUESTION = "✍️ Опишіть проблему з лідом #{} відповіддю на це повідомлення."
+REPORT_QUESTION_RE = re.compile(r"Опишіть проблему з лідом #(\d+)")
 
 MENU = ReplyKeyboardMarkup(
     keyboard=[
-        [KeyboardButton(text=MENU_LEADS), KeyboardButton(text=MENU_STATUS)],
-        [KeyboardButton(text=MENU_PAUSE), KeyboardButton(text=MENU_RESUME)],
+        [KeyboardButton(text=MENU_RESUME), KeyboardButton(text=MENU_PAUSE)],
+        [KeyboardButton(text=MENU_STATUS)],
     ],
     resize_keyboard=True,
     is_persistent=True,
 )
 
 
-def _lead_markup(lead: dict[str, Any], with_marks: bool = True) -> InlineKeyboardMarkup:
-    """Buttons under a lead: the post and its author, the phone, the customer's marks."""
-    links = [InlineKeyboardButton(text=lead_button_text(lead), url=lead["post_url"], style="primary")]
+def _lead_markup(lead: dict[str, Any], with_report: bool = False) -> InlineKeyboardMarkup:
+    """Buttons under a lead: the post and its author, the phone number to copy, a problem report."""
+    buttons = [InlineKeyboardButton(text=lead_button_text(lead), url=lead["post_url"], style="primary")]
     if lead.get("author_profile_url"):
-        links.append(InlineKeyboardButton(text="👤 Автор", url=lead["author_profile_url"]))
-    rows = [links]
-    if phone := mobile_phone(lead["text"]):
-        written, digits = phone
-        rows.append([
-            InlineKeyboardButton(text="💬 WhatsApp", url=f"https://wa.me/{digits}"),
-            InlineKeyboardButton(text="📋 Копіювати номер", copy_text=CopyTextButton(text=written)),
-        ])
-    if with_marks:
-        rows.append([
-            InlineKeyboardButton(
-                text=f"• {label} •" if lead.get("mark") == mark else label,
-                callback_data=f"{MARK_PREFIX}{lead['id']}:{mark}",
-            )
-            for mark, (label, _line) in MARKS.items()
-        ])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+        buttons.append(InlineKeyboardButton(text="👤 Автор", url=lead["author_profile_url"]))
+    if phone := find_phone(lead["text"]):
+        buttons.append(InlineKeyboardButton(text="📋 Копіювати номер", copy_text=CopyTextButton(text=phone)))
+    if with_report:
+        buttons.append(InlineKeyboardButton(text="🛠 Проблема", callback_data=f"{REPORT_PREFIX}{lead['id']}:menu"))
+    return InlineKeyboardMarkup(inline_keyboard=_pairs(buttons))
+
+
+def _pairs(buttons: list[InlineKeyboardButton]) -> list[list[InlineKeyboardButton]]:
+    """Two buttons in a row, one opposite the other."""
+    return [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+
+
+def _report_markup(post_id: int) -> InlineKeyboardMarkup:
+    """Shown instead of the lead's buttons after "report a problem": what is wrong."""
+    choices = [*REPORT_REASONS.items(), ("other", "✍️ Інше"), ("back", "← Назад")]
+    buttons = [InlineKeyboardButton(text=t, callback_data=f"{REPORT_PREFIX}{post_id}:{key}") for key, t in choices]
+    return InlineKeyboardMarkup(inline_keyboard=_pairs(buttons))
 
 
 def create_bot(token: str) -> Bot:
@@ -132,6 +136,8 @@ class TelegramService:
         self.last_round_failed = False  # True if the last delivery round hit a network error
         # Customer's bot: every lead it sent is copied to this service (the admin bot), if set.
         self.copy_leads_to: TelegramService | None = None
+        # Customer's bot: complaints about leads go to this service (the admin bot), if set.
+        self.report_to: TelegramService | None = None
         self._copies: deque[dict[str, Any]] = deque()  # admin bot: copies of sent leads, in order
         self._copy_message_ids: dict[int, int] = {}  # admin bot: lead id -> its message in this chat
 
@@ -142,7 +148,7 @@ class TelegramService:
         self._wake.set()
 
     async def notify_verdict(self, post_id: int) -> None:
-        """New verdict or mark: the lead message (if already sent) gets edited."""
+        """Scam check finished: the lead message (if already sent) gets edited."""
         self._edits.add(post_id)
         self._wake.set()
 
@@ -222,6 +228,13 @@ class TelegramService:
         location = self.keywords.get().found_in_group(lead["text"], "location")
         return format_lead(lead, location=location)
 
+    def _markup(self, lead: dict[str, Any]) -> InlineKeyboardMarkup:
+        return _lead_markup(lead, with_report=self._can_report)
+
+    @property
+    def _can_report(self) -> bool:
+        return self.report_to is not None and self.report_to.chat_id is not None
+
     async def _edit_lead(self, lead: dict[str, Any], message_id: int) -> bool | None:
         try:
             result = await self._call(
@@ -229,7 +242,7 @@ class TelegramService:
                     text=self._format(lead),
                     chat_id=self.chat_id,
                     message_id=message_id,
-                    reply_markup=_lead_markup(lead, with_marks=self.role == "leads"),
+                    reply_markup=self._markup(lead),
                 )
             )
         except TelegramBadRequest as err:
@@ -244,7 +257,7 @@ class TelegramService:
         Returns (True, message) when sent, (None, None) on a network problem (retry later),
         (False, None) when Telegram rejected both messages (retrying will not help).
         """
-        markup = _lead_markup(lead, with_marks=self.role == "leads")
+        markup = self._markup(lead)
         try:
             message = await self._call(
                 lambda: self.bot.send_message(self.chat_id, self._format(lead), reply_markup=markup)
@@ -341,20 +354,39 @@ class TelegramService:
             await asyncio.sleep(SILENCE_CHECK_SECONDS)
             await self.check_silence()
 
-    # --- marks and the bot's profile ------------------------------------------------------------
+    # --- problem reports and the bot's profile ------------------------------------------------------------
 
-    async def mark_lead(self, data: str) -> str:
-        """A button under a lead ("mark:<id>:<mark>"): saves it, returns the short answer to show."""
+    async def report_lead(self, lead: dict[str, Any], reason: str) -> None:
+        """Sends the customer's complaint to the tech support bot."""
+        log.info("Lead #%d: the customer reports a problem", lead["id"])
+        await self.report_to.queue_text(format_report(lead, reason))
+
+    async def _on_report_button(self, query: CallbackQuery) -> None:
+        """Opens / closes the list of problems, or sends the chosen one."""
+        post_id, _, choice = query.data.removeprefix(REPORT_PREFIX).partition(":")
+        lead = await asyncio.to_thread(self.database.get_lead, int(post_id)) if post_id.isdecimal() else None
+        if lead is None or choice not in {"menu", "back", "other", *REPORT_REASONS}:
+            await query.answer("Ця кнопка вже не працює")
+            return
+        chat_id = query.message.chat.id
+        markup = _report_markup(lead["id"]) if choice == "menu" else self._markup(lead)
+        if choice in REPORT_REASONS:
+            await self.report_lead(lead, REPORT_REASONS[choice])
+            await query.answer("🛠 Надіслано в техпідтримку. Дякую!")
+        else:
+            await query.answer()
         try:
-            post_id, mark = data.removeprefix(MARK_PREFIX).split(":")
-            label = MARKS[mark][0]
-            current = await asyncio.to_thread(self.database.toggle_mark, int(post_id), mark)
-        except (KeyError, ValueError):
-            return "Ця кнопка вже не працює"
-        for service in (self, self.copy_leads_to):
-            if service is not None:
-                await service.notify_verdict(int(post_id))
-        return label if current else "Позначку знято"
+            await query.bot.edit_message_reply_markup(
+                chat_id=chat_id, message_id=query.message.message_id, reply_markup=markup
+            )
+        except TelegramBadRequest as err:  # e.g. pressed twice: "message is not modified"
+            log.info("Lead #%d buttons not changed: %s", lead["id"], err)
+        if choice == "other":
+            await query.bot.send_message(
+                chat_id,
+                REPORT_QUESTION.format(lead["id"]),
+                reply_markup=ForceReply(input_field_placeholder="Що не так з дописом?"),
+            )
 
     async def setup_profile(self) -> None:
         """The "/" menu and the texts of the bot's profile. Cosmetic: a failure is only logged."""
@@ -392,20 +424,21 @@ class TelegramService:
             if self._authorized(message):
                 await message.answer(help_text, reply_markup=MENU)
 
-        @router.message(Command("leads"))
-        @router.message(F.text == MENU_LEADS)
-        async def on_leads(message: Message) -> None:
-            if not self._authorized(message):
-                return
-            leads = await asyncio.to_thread(self.database.recent_leads, RECENT_LEADS)
-            await message.answer(format_recent(leads), reply_markup=MENU)
-
-        @router.callback_query(F.data.startswith(MARK_PREFIX))
-        async def on_mark(query: CallbackQuery) -> None:
-            if self.role != "leads" or query.message is None or not self._authorized(query.message):
+        @router.callback_query(F.data.startswith(REPORT_PREFIX))
+        async def on_report(query: CallbackQuery) -> None:
+            if not self._can_report or query.message is None or not self._authorized(query.message):
                 await query.answer()
                 return
-            await query.answer(await self.mark_lead(query.data))
+            await self._on_report_button(query)
+
+        @router.message(F.reply_to_message.text.regexp(REPORT_QUESTION_RE, mode="search").as_("question"), F.text)
+        async def on_report_text(message: Message, question: re.Match[str]) -> None:
+            if not self._can_report or not self._authorized(message):
+                return
+            lead = await asyncio.to_thread(self.database.get_lead, int(question.group(1)))
+            if lead is not None:
+                await self.report_lead(lead, message.text)
+                await message.answer("🛠 Надіслано в техпідтримку. Дякую!", reply_markup=MENU)
 
         @router.message(Command("status"))
         @router.message(F.text == MENU_STATUS)
@@ -427,7 +460,7 @@ class TelegramService:
             self.state.paused = True
             log.info("Monitoring paused from Telegram (%s bot)", self.role)
             await message.answer(
-                "⏸ <b>Пауза</b>\nНових лідів не буде, доки не натиснете «▶️ Продовжити».", reply_markup=MENU
+                "⏸ <b>Пауза</b>\nНових лідів не буде, доки не натиснете «▶️ Старт».", reply_markup=MENU
             )
 
         @router.message(Command("resume"))
@@ -437,7 +470,7 @@ class TelegramService:
                 return
             self.state.paused = False
             log.info("Monitoring resumed from Telegram (%s bot)", self.role)
-            await message.answer("▶️ <b>Продовжую моніторинг</b>", reply_markup=MENU)
+            await message.answer("▶️ <b>Моніторинг працює</b>\nНові ліди приходитимуть сюди.", reply_markup=MENU)
 
         return router
 

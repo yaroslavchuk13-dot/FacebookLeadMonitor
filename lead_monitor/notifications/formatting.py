@@ -29,11 +29,11 @@ def is_fallback_link(url: str) -> bool:
     return FALLBACK_LINK_MARK in url
 
 
-# The customer's decision about a lead: button text, and the line on top of the message.
-MARKS = {
-    "contacted": ("✅ Написав", "✅ <b>Ви вже написали</b>"),
-    "skipped": ("🗑 Не цікаво", "🗑 <b>Не цікаво</b>"),
-    "scam": ("🚩 Скам", "🚩 <b>Ви позначили як скам</b>"),
+# What can be wrong with a lead (button "report a problem"): button text = the reason sent to support.
+REPORT_REASONS = {
+    "notjob": "Це не вакансія",
+    "slow": "Довгий пошук (понад 5 хв)",  # found more than 5 minutes after it was published
+    "scam": "Помилка зі скамом",
 }
 MAX_TITLE_CHARS = 90
 SHORT_FIRST_LINE = 20  # "Linsco Recruitment" alone is not a title: add the next line
@@ -107,9 +107,7 @@ def format_lead(lead: dict[str, Any], location: list[str] | None = None, now: da
     title = lead_title(lead["text"])
     details = extract_details(lead["text"], title=title)
     contact = ", ".join(details.contacts) if details.contacts else "не вказано — напишіть автору"
-    mark = MARKS.get(lead.get("mark") or "")
     lines = [
-        *([mark[1], ""] if mark else []),
         f"🔥 <b>{escape(title)}</b>",
         "",
         f"💷 <b>Оплата:</b> {escape(describe_pay(lead['text']))}",
@@ -177,22 +175,29 @@ def lead_button_text(lead: dict[str, Any]) -> str:
     return "🔗 Відкрити групу" if is_fallback_link(lead["post_url"]) else "🔗 Відкрити допис"
 
 
-def format_recent(leads: list[dict[str, Any]], now: datetime | None = None) -> str:
-    """The latest leads, one short block each: verdict, title (link), pay, time, the customer's mark."""
-    if not leads:
-        return "📭 Лідів ще немає. Щойно з'явиться новий, я напишу."
+MAX_REPORT_COMMENT = 1000
+MAX_REPORT_POST = 1200
+
+
+def format_report(lead: dict[str, Any], reason: str, now: datetime | None = None) -> str:
+    """The customer's complaint about a lead, for the tech support bot: all that is needed to look into it."""
     now = now or datetime.now().astimezone()
-    blocks = ["🔥 <b>Останні ліди</b>"]
-    for lead in leads:
-        level = lead.get("scam_level")
-        icon = ScamLevel(level).emoji if level else "▫️"
-        found = _date(lead.get("saved_at"), now) or now
-        mark = MARKS.get(lead.get("mark") or "")
-        info = [escape(describe_pay(lead["text"])), f"{found.astimezone(now.tzinfo):%d.%m %H:%M}"]
-        info += [mark[0]] if mark else []
-        url = escape(lead["post_url"], quote=True)
-        blocks.append(f'{icon} <a href="{url}">{escape(lead_title(lead["text"]))}</a>\n{" · ".join(info)}')
-    return "\n\n".join(blocks)
+    level = lead.get("scam_level")
+    signs = [*(lead.get("scam_red") or []), *(f"✓ {g}" for g in lead.get("scam_green") or [])]
+    post = lead["text"][:MAX_REPORT_POST] + ("…" if len(lead["text"]) > MAX_REPORT_POST else "")
+    return "\n".join(
+        [
+            f"🛠 <b>Проблема з лідом #{lead['id']}</b>",
+            f"💬 {escape(reason[:MAX_REPORT_COMMENT])}",
+            "",
+            f'🔗 <a href="{escape(lead["post_url"], quote=True)}">{escape(lead_title(lead["text"]))}</a>',
+            f"👤 {escape(lead.get('author_name') or 'Анонімно')} · 👥 {escape(lead.get('group_name') or lead['group_id'])}",
+            *_date_lines(lead, now),
+            f"🛡 {ScamLevel(level).emoji if level else 'не перевірявся'} {escape('; '.join(signs)[:500])}".rstrip(),
+            "",
+            f"<blockquote expandable>{escape(post)}</blockquote>",
+        ]
+    )
 
 
 def format_alert(alert: ExtensionAlert) -> str:
@@ -242,23 +247,21 @@ def format_status(state: MonitorState, stats: dict[str, int], keywords: tuple[in
 
 # Menu buttons under the input field: pressing one sends its text, same as the command.
 MENU_STATUS = "📊 Статус"
-MENU_LEADS = "🔥 Останні ліди"
 MENU_PAUSE = "⏸ Пауза"
-MENU_RESUME = "▶️ Продовжити"
+MENU_RESUME = "▶️ Старт"
 
 # Shown in the empty chat before "Start" and in the bot's profile (Telegram limits: 512 and 120).
 BOT_DESCRIPTION = (
     "🔥 Шукаю роботу з fire stopping у Лондоні в групах Facebook і надсилаю свіжі вакансії.\n\n"
     "💷 Оплата, місце й контакт одразу в повідомленні\n"
     "🛡 Перевірка на скам: 🟢 🟡 🔴\n"
-    "💬 WhatsApp автора в один дотик"
+    "🔗 Допис і автор в один дотик"
 )
 BOT_SHORT_DESCRIPTION = "🔥 Свіжі вакансії fire stopping у Лондоні з груп Facebook, з перевіркою на скам 🛡"
 BOT_COMMANDS = {
-    "leads": "🔥 Останні ліди",
     "status": "📊 Стан моніторингу",
     "pause": "⏸ Пауза",
-    "resume": "▶️ Продовжити",
+    "resume": "▶️ Старт",
     "help": "❓ Як користуватися",
 }
 
@@ -273,10 +276,10 @@ HELP_TEXT = "\n".join(
         "🔴 схоже на скам",
         "",
         "<b>Кнопки під лідом</b>",
-        "✅ Написав · 🗑 Не цікаво · 🚩 Скам — ваша позначка. Ще одне натискання її зніме.",
+        "🔗 Відкрити допис · 👤 Автор · 📋 Копіювати номер",
+        "🛠 Проблема — лід піде в техпідтримку разом із вашим поясненням.",
         "",
         "<b>Меню внизу</b>",
-        f"{MENU_LEADS} — п'ять останніх",
         f"{MENU_STATUS} — чи працює моніторинг",
         f"{MENU_PAUSE} / {MENU_RESUME} — зупинити чи відновити пошук",
     ]
