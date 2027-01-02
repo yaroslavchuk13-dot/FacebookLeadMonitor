@@ -55,6 +55,16 @@ def find_contacts(text: str) -> list[str]:
     return contacts
 
 
+def mobile_phone(text: str) -> tuple[str, str] | None:
+    """The first UK mobile of the post: (as written, international digits "447700900194")."""
+    for contact in find_contacts(text):
+        digits = re.sub(r"\D", "", contact)
+        # "+44 7700…", "+44 (0) 7700…", "07700…"; 070 is a redirect number, not a mobile
+        if "@" not in contact and (m := re.fullmatch(r"(?:44)?0?(7[1-9]\d{8})", digits)):
+            return contact, "44" + m.group(1)
+    return None
+
+
 def _segments(text: str) -> list[str]:
     """Lines, and long lines split into sentences."""
     parts: list[str] = []

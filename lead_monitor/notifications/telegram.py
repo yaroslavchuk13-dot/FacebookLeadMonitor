@@ -1,10 +1,11 @@
-"""Telegram bots: deliver leads and alerts, answer /status /pause /resume.
+"""Telegram bots: deliver leads and alerts, answer /leads /status /pause /resume (also as buttons).
 
 Two roles, each a TelegramService with its own bot token and chat:
 - the customer's bot ("leads"): new leads; also alerts when there is no admin bot;
 - the admin (tech support) bot ("admin"): errors, "extension is silent", start / stop, and a copy
   of every lead once the customer's bot has sent it (copy_leads_to).
-Both answer /status /pause /resume; the pause is shared (one MonitorState).
+Only the customer marks leads (contacted / skipped / scam); the admin's copy shows the mark.
+Both answer /leads /status /pause /resume; the pause is shared (one MonitorState).
 
 Leads are delivered from the database (posts with notified_at IS NULL), so nothing is lost
 when Telegram is unreachable, and messages are spaced to respect Telegram rate limits.
@@ -16,21 +17,40 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from aiogram import Bot, Dispatcher, Router
+from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.filters import Command, CommandStart
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    BotCommand,
+    CallbackQuery,
+    CopyTextButton,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    Message,
+    ReplyKeyboardMarkup,
+)
 
 from lead_monitor.core.models import ExtensionAlert
 from lead_monitor.core.state import MonitorState
+from lead_monitor.filters.job_details import mobile_phone
 from lead_monitor.filters.keywords import KeywordFile
 from lead_monitor.notifications.formatting import (
+    ADMIN_HELP_TEXT,
+    BOT_COMMANDS,
+    BOT_DESCRIPTION,
+    BOT_SHORT_DESCRIPTION,
     HELP_TEXT,
+    MARKS,
+    MENU_LEADS,
+    MENU_PAUSE,
+    MENU_RESUME,
+    MENU_STATUS,
     format_alert,
     format_lead,
-    ADMIN_HELP_TEXT,
+    format_recent,
     format_status,
     lead_button_text,
 )
@@ -45,10 +65,40 @@ SILENCE_ALERT_SECONDS = 10 * 60  # extension silent this long while monitoring -
 SILENCE_CHECK_SECONDS = 60
 
 
-def _lead_markup(lead: dict[str, Any]) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text=lead_button_text(lead), url=lead["post_url"])]]
-    )
+RECENT_LEADS = 5
+MARK_PREFIX = "mark:"  # callback data: "mark:<lead id>:<mark>"
+
+MENU = ReplyKeyboardMarkup(
+    keyboard=[
+        [KeyboardButton(text=MENU_LEADS), KeyboardButton(text=MENU_STATUS)],
+        [KeyboardButton(text=MENU_PAUSE), KeyboardButton(text=MENU_RESUME)],
+    ],
+    resize_keyboard=True,
+    is_persistent=True,
+)
+
+
+def _lead_markup(lead: dict[str, Any], with_marks: bool = True) -> InlineKeyboardMarkup:
+    """Buttons under a lead: the post and its author, the phone, the customer's marks."""
+    links = [InlineKeyboardButton(text=lead_button_text(lead), url=lead["post_url"], style="primary")]
+    if lead.get("author_profile_url"):
+        links.append(InlineKeyboardButton(text="👤 Автор", url=lead["author_profile_url"]))
+    rows = [links]
+    if phone := mobile_phone(lead["text"]):
+        written, digits = phone
+        rows.append([
+            InlineKeyboardButton(text="💬 WhatsApp", url=f"https://wa.me/{digits}"),
+            InlineKeyboardButton(text="📋 Копіювати номер", copy_text=CopyTextButton(text=written)),
+        ])
+    if with_marks:
+        rows.append([
+            InlineKeyboardButton(
+                text=f"• {label} •" if lead.get("mark") == mark else label,
+                callback_data=f"{MARK_PREFIX}{lead['id']}:{mark}",
+            )
+            for mark, (label, _line) in MARKS.items()
+        ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def create_bot(token: str) -> Bot:
@@ -92,7 +142,7 @@ class TelegramService:
         self._wake.set()
 
     async def notify_verdict(self, post_id: int) -> None:
-        """Scam check finished: the lead message (if already sent) gets edited."""
+        """New verdict or mark: the lead message (if already sent) gets edited."""
         self._edits.add(post_id)
         self._wake.set()
 
@@ -179,7 +229,7 @@ class TelegramService:
                     text=self._format(lead),
                     chat_id=self.chat_id,
                     message_id=message_id,
-                    reply_markup=_lead_markup(lead),
+                    reply_markup=_lead_markup(lead, with_marks=self.role == "leads"),
                 )
             )
         except TelegramBadRequest as err:
@@ -194,7 +244,7 @@ class TelegramService:
         Returns (True, message) when sent, (None, None) on a network problem (retry later),
         (False, None) when Telegram rejected both messages (retrying will not help).
         """
-        markup = _lead_markup(lead)
+        markup = _lead_markup(lead, with_marks=self.role == "leads")
         try:
             message = await self._call(
                 lambda: self.bot.send_message(self.chat_id, self._format(lead), reply_markup=markup)
@@ -291,9 +341,36 @@ class TelegramService:
             await asyncio.sleep(SILENCE_CHECK_SECONDS)
             await self.check_silence()
 
+    # --- marks and the bot's profile ------------------------------------------------------------
+
+    async def mark_lead(self, data: str) -> str:
+        """A button under a lead ("mark:<id>:<mark>"): saves it, returns the short answer to show."""
+        try:
+            post_id, mark = data.removeprefix(MARK_PREFIX).split(":")
+            label = MARKS[mark][0]
+            current = await asyncio.to_thread(self.database.toggle_mark, int(post_id), mark)
+        except (KeyError, ValueError):
+            return "Ця кнопка вже не працює"
+        for service in (self, self.copy_leads_to):
+            if service is not None:
+                await service.notify_verdict(int(post_id))
+        return label if current else "Позначку знято"
+
+    async def setup_profile(self) -> None:
+        """The "/" menu and the texts of the bot's profile. Cosmetic: a failure is only logged."""
+        try:
+            await self.bot.set_my_commands(
+                [BotCommand(command=name, description=text) for name, text in BOT_COMMANDS.items()]
+            )
+            if self.role == "leads":
+                await self.bot.set_my_description(BOT_DESCRIPTION)
+                await self.bot.set_my_short_description(BOT_SHORT_DESCRIPTION)
+        except Exception as err:
+            log.warning("Bot menu / description not updated: %s", err)
+
     # --- commands -----------------------------------------------------------------------------
 
-    def _authorized(self, message: Message) -> bool:
+    def _authorized(self, message: Any) -> bool:
         if self.chat_id is not None and message.chat.id == self.chat_id:
             return True
         log.warning("Ignored a message from unknown chat %s (%s bot)", message.chat.id, self.role)
@@ -313,37 +390,59 @@ class TelegramService:
                 )
                 return
             if self._authorized(message):
-                await message.answer(help_text)
+                await message.answer(help_text, reply_markup=MENU)
+
+        @router.message(Command("leads"))
+        @router.message(F.text == MENU_LEADS)
+        async def on_leads(message: Message) -> None:
+            if not self._authorized(message):
+                return
+            leads = await asyncio.to_thread(self.database.recent_leads, RECENT_LEADS)
+            await message.answer(format_recent(leads), reply_markup=MENU)
+
+        @router.callback_query(F.data.startswith(MARK_PREFIX))
+        async def on_mark(query: CallbackQuery) -> None:
+            if self.role != "leads" or query.message is None or not self._authorized(query.message):
+                await query.answer()
+                return
+            await query.answer(await self.mark_lead(query.data))
 
         @router.message(Command("status"))
+        @router.message(F.text == MENU_STATUS)
         async def on_status(message: Message) -> None:
             if not self._authorized(message):
                 return
             stats = await asyncio.to_thread(self.database.stats)
             keyword_filter = self.keywords.get()
             await message.answer(
-                format_status(self.state, stats, (len(keyword_filter.include), len(keyword_filter.exclude)))
+                format_status(self.state, stats, (len(keyword_filter.include), len(keyword_filter.exclude))),
+                reply_markup=MENU,
             )
 
         @router.message(Command("pause"))
+        @router.message(F.text == MENU_PAUSE)
         async def on_pause(message: Message) -> None:
             if not self._authorized(message):
                 return
             self.state.paused = True
             log.info("Monitoring paused from Telegram (%s bot)", self.role)
-            await message.answer("⏸ Пауза. Розширення перестане відкривати групи (до 1 хв). /resume — продовжити.")
+            await message.answer(
+                "⏸ <b>Пауза</b>\nНових лідів не буде, доки не натиснете «▶️ Продовжити».", reply_markup=MENU
+            )
 
         @router.message(Command("resume"))
+        @router.message(F.text == MENU_RESUME)
         async def on_resume(message: Message) -> None:
             if not self._authorized(message):
                 return
             self.state.paused = False
             log.info("Monitoring resumed from Telegram (%s bot)", self.role)
-            await message.answer("▶️ Продовжую моніторинг.")
+            await message.answer("▶️ <b>Продовжую моніторинг</b>", reply_markup=MENU)
 
         return router
 
     async def run_polling(self) -> None:
+        await self.setup_profile()
         dispatcher = Dispatcher()
         dispatcher.include_router(self.router())
         await dispatcher.start_polling(self.bot, handle_signals=False, close_bot_session=False)

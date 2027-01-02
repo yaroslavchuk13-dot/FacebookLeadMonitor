@@ -9,10 +9,12 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramBadRequest
 
 from lead_monitor.core.models import ExtensionAlert, FacebookPost
 from lead_monitor.core.state import MonitorState
+from lead_monitor.filters.job_details import mobile_phone
 from lead_monitor.filters.keywords import KeywordFile, KeywordMatch
 from lead_monitor.notifications import telegram as telegram_module
 from lead_monitor.notifications.formatting import (
@@ -60,10 +62,13 @@ def test_message_has_separate_lines() -> None:
     now = datetime(2026, 11, 24, 17, 40, tzinfo=UTC)
     lines = format_lead(lead, location=["Greenwich"], now=now).split("\n")
     assert lines[0] == "🔥 <b>MKA require 2 fire stoppers for a project in Greenwich.</b>"
-    assert lines[2] == "🕒 <b>Опубліковано:</b> 4 год тому (24.11 13:40)"
-    assert lines[3].startswith("🔎 <b>Знайдено:</b> ")
-    assert "💷 <b>Оплата:</b> £27.50 per hour" in lines
-    assert "📍 <b>Місце:</b> Greenwich" in lines
+    assert lines[2:5] == [
+        "💷 <b>Оплата:</b> £27.50 per hour",
+        "📍 <b>Місце:</b> Greenwich",
+        "📞 <b>Контакт:</b> не вказано — напишіть автору",
+    ]
+    published = lines.index("🕒 <b>Опубліковано:</b> 4 год тому (24.11 13:40)")
+    assert lines[published + 1].startswith("🔎 <b>Знайдено:</b> ")
     assert "ℹ️ <b>Додатково:</b>" in lines and "• Start date - ASAP" in lines
     assert "👥 <b>Група:</b> Fire &lt;Stoppers&gt; &amp; Co" in lines
     assert "<blockquote expandable>MKA require" in "\n".join(lines)
@@ -376,3 +381,101 @@ def test_without_the_copy_setting_the_admin_bot_gets_no_leads(tmp_path: Path) ->
     asyncio.run(scenario())
     assert len(customer_bot.sent) == 1 and admin_bot.sent == []
     db.close()
+
+
+# --- buttons ---------------------------------------------------------------------------------
+
+
+def buttons(lead: dict[str, Any], **kwargs: Any) -> list[list[Any]]:
+    return telegram_module._lead_markup(lead, **kwargs).inline_keyboard
+
+
+def test_lead_buttons() -> None:
+    lead = {**LEAD, "text": "Fire stopper needed, call +44 (0) 7700 900194"}
+    links, phone, marks = buttons(lead)
+    assert [b.text for b in links] == ["🔗 Відкрити допис", "👤 Автор"]
+    assert phone[0].url == "https://wa.me/447700900194"
+    assert phone[1].copy_text.text == "+44 (0) 7700 900194"
+    assert [b.callback_data for b in marks] == ["mark:1:contacted", "mark:1:skipped", "mark:1:scam"]
+    assert len(buttons(lead, with_marks=False)) == 2
+    anonymous = {**LEAD, "author_profile_url": None, "text": "Call 01708 206540"}  # a landline: no WhatsApp
+    assert [len(row) for row in buttons(anonymous)] == [1, 3]
+
+
+def test_whatsapp_number_formats() -> None:
+    for text in ["07700 900194", "+447700900194", "+44 7700 900194", "07700-900-194"]:
+        assert mobile_phone(f"Call {text}")[1] == "447700900194", text
+    for text in ["07012 345 678", "020 7946 0123", "jobs@mka-ltd.com", "dm me"]:
+        assert mobile_phone(text) is None, text
+
+
+def feed(svc: TelegramService, chat_id: int, **event: Any) -> list[Any]:
+    """Runs a real aiogram update through the router; returns the requests the bot made."""
+    requests: list[Any] = []
+
+    class RecordingBot(Bot):
+        async def __call__(self, method: Any, request_timeout: int | None = None) -> Any:
+            requests.append(method)
+            return True
+
+    chat = {"id": chat_id, "type": "private"}
+    user = {"id": 5, "is_bot": False, "first_name": "V"}
+    message = {"message_id": 1, "date": 0, "chat": chat, "from": user, "text": event.get("text", "x")}
+    if "data" in event:
+        update = {"callback_query": {"id": "1", "from": user, "chat_instance": "1", "data": event["data"], "message": message}}
+    else:
+        update = {"message": message}
+
+    async def scenario() -> None:
+        bot = RecordingBot("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
+        dispatcher = Dispatcher()
+        dispatcher.include_router(svc.router())
+        await dispatcher.feed_raw_update(bot, {"update_id": 1, **update})
+        await bot.session.close()
+
+    asyncio.run(scenario())
+    return requests
+
+
+def test_menu_buttons_work_like_commands(service) -> None:
+    svc, _bot, db = service
+    assert "Лідів ще немає" in feed(svc, CHAT_ID, text="🔥 Останні ліди")[0].text
+    add_lead(db, 1)
+    [answer] = feed(svc, CHAT_ID, text="/leads")
+    assert "lead text 1" in answer.text and answer.reply_markup is telegram_module.MENU
+    assert "📊 <b>Статус</b>" in feed(svc, CHAT_ID, text="📊 Статус")[0].text
+    feed(svc, CHAT_ID, text="⏸ Пауза")
+    assert svc.state.paused
+    feed(svc, CHAT_ID, text="▶️ Продовжити")
+    assert not svc.state.paused
+    assert feed(svc, 999, text="⏸ Пауза") == [] and not svc.state.paused  # a stranger
+
+
+def test_mark_button_saves_and_removes_the_mark(service) -> None:
+    svc, bot, db = service
+    add_lead(db, 1)
+    edited: list[dict[str, Any]] = []
+
+    async def edit(**kwargs: Any) -> bool:
+        edited.append(kwargs)
+        return True
+
+    bot.edit_message_text = edit
+    asyncio.run(svc.deliver_once())
+    assert feed(svc, 999, data="mark:1:scam")[0].text is None  # a stranger changes nothing
+    assert db.get_lead(1)["mark"] is None
+    assert feed(svc, CHAT_ID, data="mark:1:contacted")[0].text == "✅ Написав"
+    asyncio.run(svc.deliver_once())
+    assert edited[0]["text"].startswith("✅ <b>Ви вже написали</b>")
+    assert edited[0]["reply_markup"].inline_keyboard[-1][0].text == "• ✅ Написав •"
+    assert feed(svc, CHAT_ID, data="mark:1:contacted")[0].text == "Позначку знято"
+    assert db.get_lead(1)["mark"] is None
+    for broken in ["mark:1:nope", "mark:x:scam", "mark:1"]:
+        assert feed(svc, CHAT_ID, data=broken)[0].text == "Ця кнопка вже не працює"
+
+
+def test_profile_texts_fit_telegram_limits_and_failures_are_harmless(service) -> None:
+    svc, _bot, _db = service
+    assert len(telegram_module.BOT_DESCRIPTION) <= 512
+    assert len(telegram_module.BOT_SHORT_DESCRIPTION) <= 120
+    asyncio.run(svc.setup_profile())  # the fake bot has no such methods: only a warning
