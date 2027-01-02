@@ -141,7 +141,7 @@ ssh -L 6080:localhost:6080 root@IP_СЕРВЕРА
 | `git pull && docker compose up -d --build` | оновити програму з GitHub |
 | `nano config/keywords.txt` | ключові слова (застосовуються самі за кілька секунд) |
 
-Керування з телефона: `/status`, `/pause`, `/resume` у боті.
+Керування з телефона: кнопки меню внизу чату (після `/start`) або `/status`, `/pause`, `/resume`.
 
 ## Якщо щось пішло не так
 

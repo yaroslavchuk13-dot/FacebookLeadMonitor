@@ -55,6 +55,11 @@ def find_contacts(text: str) -> list[str]:
     return contacts
 
 
+def find_phone(text: str) -> str | None:
+    """The first phone number of the post, as written."""
+    return next((c for c in find_contacts(text) if "@" not in c and any(ch.isdigit() for ch in c)), None)
+
+
 def _segments(text: str) -> list[str]:
     """Lines, and long lines split into sentences."""
     parts: list[str] = []

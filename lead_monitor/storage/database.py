@@ -338,7 +338,6 @@ class Database:
                 (_now(), message_id, post_id),
             )
 
-
     # --- scam check -----------------------------------------------------------------------
 
     def get_lead(self, post_id: int) -> dict[str, Any] | None:

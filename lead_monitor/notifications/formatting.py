@@ -5,7 +5,7 @@ from datetime import datetime
 from html import escape
 from typing import Any
 
-from lead_monitor.core.models import ExtensionAlert
+from lead_monitor.core.models import ExtensionAlert, ScamLevel
 from lead_monitor.core.state import MonitorState
 from lead_monitor.filters.job_details import extract_details
 from lead_monitor.filters.pay import describe_pay
@@ -29,6 +29,12 @@ def is_fallback_link(url: str) -> bool:
     return FALLBACK_LINK_MARK in url
 
 
+# What can be wrong with a lead (button "report a problem"): button text = the reason sent to support.
+REPORT_REASONS = {
+    "notjob": "Це не вакансія",
+    "slow": "Довгий пошук (понад 5 хв)",  # found more than 5 minutes after it was published
+    "scam": "Помилка зі скамом",
+}
 MAX_TITLE_CHARS = 90
 SHORT_FIRST_LINE = 20  # "Linsco Recruitment" alone is not a title: add the next line
 
@@ -87,8 +93,8 @@ def _date_lines(lead: dict[str, Any], now: datetime | None) -> list[str]:
 
 
 def format_lead(lead: dict[str, Any], location: list[str] | None = None, now: datetime | None = None) -> str:
-    """Lead message: title, then separate lines for pay, place, date, group, author, scam check,
-    and the full post text in a collapsible quote."""
+    """Lead message: first what decides (pay, place, contact, scam check), then the details,
+    where and when it was published, and the full post text in a collapsible quote."""
     group = escape(lead.get("group_name") or lead["group_id"])
     author = escape(lead.get("author_name") or "Анонімно")
     profile = lead.get("author_profile_url")
@@ -100,28 +106,27 @@ def format_lead(lead: dict[str, Any], location: list[str] | None = None, now: da
 
     title = lead_title(lead["text"])
     details = extract_details(lead["text"], title=title)
+    contact = ", ".join(details.contacts) if details.contacts else "не вказано — напишіть автору"
     lines = [
         f"🔥 <b>{escape(title)}</b>",
         "",
-        *_date_lines(lead, now),
-        "",
         f"💷 <b>Оплата:</b> {escape(describe_pay(lead['text']))}",
         f"📍 <b>Місце:</b> {escape(', '.join(location)) if location else 'не вказано'}",
-    ]
-    if details.requirements:
-        lines += ["", "📋 <b>Вимоги:</b>", *[f"• {escape(item)}" for item in details.requirements]]
-    if details.info:
-        lines += ["", "ℹ️ <b>Додатково:</b>", *[f"• {escape(item)}" for item in details.info]]
-    contact = ", ".join(details.contacts) if details.contacts else "не вказано — напишіть автору"
-    lines += [
-        "",
         f"📞 <b>Контакт:</b> {escape(contact)}",
-        f"👤 <b>Автор:</b> {author_value}",
-        f"👥 <b>Група:</b> {group}",
     ]
     scam = format_scam(lead)
     if scam:
         lines += ["", *scam]
+    if details.requirements:
+        lines += ["", "📋 <b>Вимоги:</b>", *[f"• {escape(item)}" for item in details.requirements]]
+    if details.info:
+        lines += ["", "ℹ️ <b>Додатково:</b>", *[f"• {escape(item)}" for item in details.info]]
+    lines += [
+        "",
+        f"👤 <b>Автор:</b> {author_value}",
+        f"👥 <b>Група:</b> {group}",
+        *_date_lines(lead, now),
+    ]
     footer = (
         ["<i>Посилання на сам допис не знайдено — кнопка відкриє групу.</i>"]
         if is_fallback_link(lead["post_url"])
@@ -170,6 +175,31 @@ def lead_button_text(lead: dict[str, Any]) -> str:
     return "🔗 Відкрити групу" if is_fallback_link(lead["post_url"]) else "🔗 Відкрити допис"
 
 
+MAX_REPORT_COMMENT = 1000
+MAX_REPORT_POST = 1200
+
+
+def format_report(lead: dict[str, Any], reason: str, now: datetime | None = None) -> str:
+    """The customer's complaint about a lead, for the tech support bot: all that is needed to look into it."""
+    now = now or datetime.now().astimezone()
+    level = lead.get("scam_level")
+    signs = [*(lead.get("scam_red") or []), *(f"✓ {g}" for g in lead.get("scam_green") or [])]
+    post = lead["text"][:MAX_REPORT_POST] + ("…" if len(lead["text"]) > MAX_REPORT_POST else "")
+    return "\n".join(
+        [
+            f"🛠 <b>Проблема з лідом #{lead['id']}</b>",
+            f"💬 {escape(reason[:MAX_REPORT_COMMENT])}",
+            "",
+            f'🔗 <a href="{escape(lead["post_url"], quote=True)}">{escape(lead_title(lead["text"]))}</a>',
+            f"👤 {escape(lead.get('author_name') or 'Анонімно')} · 👥 {escape(lead.get('group_name') or lead['group_id'])}",
+            *_date_lines(lead, now),
+            f"🛡 {ScamLevel(level).emoji if level else 'не перевірявся'} {escape('; '.join(signs)[:500])}".rstrip(),
+            "",
+            f"<blockquote expandable>{escape(post)}</blockquote>",
+        ]
+    )
+
+
 def format_alert(alert: ExtensionAlert) -> str:
     icon = ALERT_ICONS.get(alert.kind, "⚠️")
     suffix = "\n<i>Моніторинг зупинено.</i>" if alert.stopped and alert.kind != "stopped" else ""
@@ -203,24 +233,55 @@ def format_status(state: MonitorState, stats: dict[str, int], keywords: tuple[in
     return "\n".join(
         [
             "📊 <b>Статус</b>",
-            f"Моніторинг: {mode}",
-            f"Зв'язок із розширенням: {_ago(state.seconds_since_seen())}",
-            f"Останні дописи: {_ago(posts_ago)}",
-            f"База: {stats['total']} дописів, {stats['leads']} лідів, "
+            "",
+            f"<b>Моніторинг:</b> {mode}",
+            f"<b>Зв'язок із розширенням:</b> {_ago(state.seconds_since_seen())}",
+            f"<b>Останні дописи:</b> {_ago(posts_ago)}",
+            "",
+            f"<b>База:</b> {stats['total']} дописів, {stats['leads']} лідів, "
             f"{stats['duplicates']} дублікатів, {stats['groups']} груп",
-            f"Ключові слова: {filter_line}",
+            f"<b>Ключові слова:</b> {filter_line}",
         ]
     )
 
 
+# Menu buttons under the input field: pressing one sends its text, same as the command.
+MENU_STATUS = "📊 Статус"
+MENU_PAUSE = "⏸ Пауза"
+MENU_RESUME = "▶️ Старт"
+
+# Shown in the empty chat before "Start" and in the bot's profile (Telegram limits: 512 and 120).
+BOT_DESCRIPTION = (
+    "🔥 Шукаю роботу з fire stopping у Лондоні в групах Facebook і надсилаю свіжі вакансії.\n\n"
+    "💷 Оплата, місце й контакт одразу в повідомленні\n"
+    "🛡 Перевірка на скам: 🟢 🟡 🔴\n"
+    "🔗 Допис і автор в один дотик"
+)
+BOT_SHORT_DESCRIPTION = "🔥 Свіжі вакансії fire stopping у Лондоні з груп Facebook, з перевіркою на скам 🛡"
+BOT_COMMANDS = {
+    "status": "📊 Стан моніторингу",
+    "pause": "⏸ Пауза",
+    "resume": "▶️ Старт",
+    "help": "❓ Як користуватися",
+}
+
 HELP_TEXT = "\n".join(
     [
-        "<b>Facebook Lead Monitor</b>",
-        "Сюди приходять нові ліди з груп Facebook.",
+        "🔥 <b>Fire Jobs</b>",
+        "Надсилаю нові вакансії fire stopping із груп Facebook.",
         "",
-        "/status — стан моніторингу і статистика",
-        "/pause — пауза (розширення перестає відкривати групи)",
-        "/resume — продовжити",
+        "<b>Перевірка на скам</b>",
+        "🟢 явних ознак немає (але це не гарантія)",
+        "🟡 щось насторожує або мало даних: перевірте самі",
+        "🔴 схоже на скам",
+        "",
+        "<b>Кнопки під лідом</b>",
+        "🔗 Відкрити допис · 👤 Автор · 📋 Копіювати номер",
+        "🛠 Проблема — лід піде в техпідтримку разом із вашим поясненням.",
+        "",
+        "<b>Меню внизу</b>",
+        f"{MENU_STATUS} — чи працює моніторинг",
+        f"{MENU_PAUSE} / {MENU_RESUME} — зупинити чи відновити пошук",
     ]
 )
 
